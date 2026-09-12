@@ -1,6 +1,7 @@
 require('dotenv').config({ path: require('path').resolve(__dirname, '..', '.env') });
 
 const { Pool } = require('pg');
+const crypto = require('crypto');
 
 const pool = new Pool({
   connectionString:
@@ -9,8 +10,9 @@ const pool = new Pool({
 });
 
 async function expireReservations() {
-  const client = await pool.connect();
+  let client;
   try {
+    client = await pool.connect();
     await client.query('BEGIN');
 
     const res = await client.query(
@@ -22,32 +24,48 @@ async function expireReservations() {
 
       await client.query(
         `UPDATE ticket_inventory
-         SET remaining_capacity = remaining_capacity + $1,
+         SET remaining_capacity = LEAST(total_capacity, remaining_capacity + $1),
              version = version + 1,
              updated_at = NOW()
          WHERE event_id = $2 AND ticket_type = $3`,
         [r.quantity, r.event_id, r.ticket_type]
       );
 
+      const outboxId = `evt_${crypto.randomBytes(4).toString('hex')}`;
       await client.query(
         `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload)
-         VALUES (gen_random_uuid(), 'reservation', $1, 'reservation.expired', $2)`,
-        [r.id, JSON.stringify({ reservationId: r.id, quantity: r.quantity })]
+         VALUES ($1, 'reservation', $2, 'reservation.expired', $3)`,
+        [outboxId, r.id, JSON.stringify({ reservationId: r.id, quantity: r.quantity })]
       );
+
+      console.log(`[Worker] Expired reservation ${r.id} (${r.quantity} ${r.ticket_type} tickets restored)`);
     }
 
     await client.query('COMMIT');
 
     if (res.rowCount > 0) {
-      console.log(`expired ${res.rowCount} reservations`);
+      console.log(`[Worker] Cycle complete: expired ${res.rowCount} reservation(s)`);
     }
   } catch (err) {
-    await client.query('ROLLBACK');
-    console.error('error expiring reservations', err);
+    if (client) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackErr) {
+        console.error('Rollback error:', rollbackErr.message);
+      }
+    }
+    console.error('Error in expiration worker cycle:', err.message || err);
   } finally {
-    client.release();
+    if (client) {
+      client.release();
+    }
   }
 }
 
-expireReservations();
-setInterval(expireReservations, 60 * 1000);
+// Initial delay to allow DB startup, then poll every 10 seconds
+if (require.main === module) {
+  setTimeout(expireReservations, 3000);
+  setInterval(expireReservations, 10 * 1000);
+}
+
+module.exports = { expireReservations, pool };
