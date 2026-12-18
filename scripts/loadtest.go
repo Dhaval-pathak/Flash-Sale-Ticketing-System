@@ -43,7 +43,7 @@ func main() {
 			defer wg.Done()
 			payload, _ := json.Marshal(map[string]any{
 				"userId":         users[idx%len(users)],
-				"eventId":        "evt_demo_concert",
+				"eventId":        "evt_diljit_blr",
 				"ticketType":     *ticketType,
 				"quantity":       1,
 				"idempotencyKey": fmt.Sprintf("load_%d_%d", startAll.UnixNano(), idx),

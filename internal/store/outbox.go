@@ -155,3 +155,33 @@ func (s *Store) ListOutbox(ctx context.Context, limit int) ([]domain.OutboxEvent
 	}
 	return events, rows.Err()
 }
+
+// OutboxCounts returns aggregated outbox queue status counts for the Ops Telemetry dashboard.
+func (s *Store) OutboxCounts(ctx context.Context) (pending, published, deadLetter int, err error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT status, COUNT(*)::int
+		FROM outbox_events
+		GROUP BY status
+	`)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var st string
+		var cnt int
+		if err := rows.Scan(&st, &cnt); err != nil {
+			return 0, 0, 0, err
+		}
+		switch st {
+		case "PENDING":
+			pending = cnt
+		case "PUBLISHED":
+			published = cnt
+		case "DEAD_LETTER":
+			deadLetter = cnt
+		}
+	}
+	return pending, published, deadLetter, rows.Err()
+}

@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/Dhaval-pathak/flash-sale-ticketing-system/internal/domain"
+	"github.com/Dhaval-pathak/flash-sale-ticketing-system/internal/ops"
 	"github.com/Dhaval-pathak/flash-sale-ticketing-system/internal/ratelimit"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type fakeRepo struct {
@@ -35,30 +37,84 @@ func newFakeRepo(initialVIP int) *fakeRepo {
 	}
 }
 
-func (f *fakeRepo) Ping(context.Context) error { return nil }
+func (f *fakeRepo) Ping(context.Context) error  { return nil }
+func (f *fakeRepo) PoolStat() *pgxpool.Stat     { return nil }
+func (f *fakeRepo) OutboxCounts(context.Context) (int, int, int, error) {
+	return 0, len(f.outbox), 0, nil
+}
 
 func (f *fakeRepo) ListUsers(context.Context) ([]domain.User, error) {
-	return []domain.User{{ID: "usr_alice", Name: "Alice Demo", Email: "alice@example.com"}}, nil
+	return []domain.User{{ID: "usr_alice", Name: "Aarav Mehta", Email: "aarav.mehta@stagedrop.in"}}, nil
 }
 
 func (f *fakeRepo) ListEvents(context.Context) ([]domain.EventTier, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return []domain.EventTier{{
-		EventID:           "evt_demo_concert",
-		Title:             "Demo Concert",
+		EventID:           "evt_diljit_blr",
+		Title:             "Diljit Dosanjh — Dil-Luminati Arena",
+		Category:          "Music",
+		City:              "Bengaluru",
+		Venue:             "M. Chinnaswamy Arena",
+		ImageURL:          "/assets/events/diljit-luminati.jpg",
+		ShowtimeID:        "evt_diljit_blr_st1",
+		SlotLabel:         "05:30 PM",
+		FormatLabel:       "SUNSET",
 		TicketType:        "VIP",
-		TotalCapacity:     10,
+		TotalCapacity:     20,
 		RemainingCapacity: f.stock,
-		Price:             "99.99",
+		BasePrice:         "4999.00",
+		Price:             "4999.00",
+		SurgeEnabled:      true,
+		PriceReason:       "Early Bird",
+	}}, nil
+}
+
+func (f *fakeRepo) ListEventSummaries(ctx context.Context) ([]domain.EventSummary, error) {
+	tiers, _ := f.ListEvents(ctx)
+	return []domain.EventSummary{{
+		EventID:        "evt_diljit_blr",
+		Title:          "Diljit Dosanjh — Dil-Luminati Arena",
+		Category:       "Music",
+		City:           "Bengaluru",
+		Venue:          "M. Chinnaswamy Arena",
+		ImageURL:       "/assets/events/diljit-luminati.jpg",
+		LowestPrice:    "4999.00",
+		TotalRemaining: tiers[0].RemainingCapacity,
+		TotalCapacity:  20,
+		ShowtimesCount: 3,
+		Tiers:          tiers,
 	}}, nil
 }
 
 func (f *fakeRepo) GetEvent(_ context.Context, eventID string) ([]domain.EventTier, error) {
-	if eventID != "evt_demo_concert" {
+	if eventID != "evt_diljit_blr" {
 		return nil, domain.ErrNotFound
 	}
 	return f.ListEvents(context.Background())
+}
+
+func (f *fakeRepo) GetEventSeats(ctx context.Context, eventID, showtimeID string) (*domain.EventSeatsResponse, error) {
+	sums, _ := f.ListEventSummaries(ctx)
+	if eventID != "evt_diljit_blr" {
+		return nil, domain.ErrNotFound
+	}
+	if showtimeID == "" {
+		showtimeID = "evt_diljit_blr_st1"
+	}
+	return &domain.EventSeatsResponse{
+		Event: sums[0],
+		Showtimes: []domain.Showtime{
+			{ID: "evt_diljit_blr_st1", EventID: eventID, SlotLabel: "05:30 PM", FormatLabel: "SUNSET", SortOrder: 1},
+		},
+		ActiveShowtimeID: showtimeID,
+		Tiers:            sums[0].Tiers,
+		Seats:            []domain.Seat{{ID: showtimeID + "_J4", EventID: eventID, ShowtimeID: showtimeID, TicketType: "VIP", RowLabel: "J", SeatNumber: 4, Label: "J4", Status: "AVAILABLE", IsBestSeat: true, SeatKind: "STANDARD", Price: "4999.00"}},
+	}, nil
+}
+
+func (f *fakeRepo) UpdatePricing(_ context.Context, req domain.PricingUpdateRequest) (*domain.EventTier, error) {
+	return &domain.EventTier{EventID: req.EventID, TicketType: req.TicketType, BasePrice: fmt.Sprintf("%.2f", req.BasePrice), SurgeEnabled: req.SurgeEnabled}, nil
 }
 
 func (f *fakeRepo) ListReservations(_ context.Context, userID string) ([]domain.ReservationItem, error) {
@@ -102,6 +158,9 @@ func (f *fakeRepo) Reserve(_ context.Context, req domain.ReserveRequest) (*domai
 		return nil, domain.ErrBadRequest
 	}
 	qty := req.Quantity
+	if len(req.SeatIDs) > 0 {
+		qty = len(req.SeatIDs)
+	}
 	if qty == 0 {
 		qty = 1
 	}
@@ -142,9 +201,9 @@ func (f *fakeRepo) Reserve(_ context.Context, req domain.ReserveRequest) (*domai
 	f.reservations[id] = domain.ReservationDetail{
 		ID:         id,
 		UserID:     uid,
-		UserName:   "Alice Demo",
+		UserName:   "Aarav Mehta",
 		EventID:    req.EventID,
-		EventTitle: "Demo Concert",
+		EventTitle: "Diljit Dosanjh — Dil-Luminati Arena",
 		TicketType: req.TicketType,
 		Quantity:   qty,
 		Status:     "PENDING",
@@ -161,7 +220,7 @@ func (f *fakeRepo) Reserve(_ context.Context, req domain.ReserveRequest) (*domai
 		EventID:       req.EventID,
 		TicketType:    req.TicketType,
 		Quantity:      qty,
-		TotalPrice:    "99.99",
+		TotalPrice:    "4999.00",
 		Status:        "PENDING",
 		ExpiresAt:     exp,
 	}, nil
@@ -192,7 +251,7 @@ func (f *fakeRepo) Checkout(_ context.Context, reservationID string, _ domain.Ch
 		EventID:       r.EventID,
 		TicketType:    r.TicketType,
 		Quantity:      r.Quantity,
-		Amount:        "99.99",
+		Amount:        "4999.00",
 		Status:        "PAID",
 		CreatedAt:     time.Now(),
 	}
@@ -246,7 +305,7 @@ func (f *fakeRepo) ListOutbox(context.Context, int) ([]domain.OutboxEvent, error
 
 func TestHandlers_ConcurrentReservationsNeverOversell(t *testing.T) {
 	repo := newFakeRepo(5)
-	router := NewRouter(repo, ratelimit.NewMemoryLimiter(1000, time.Minute), nil, nil)
+	router := NewRouter(repo, ratelimit.NewMemoryLimiter(1000, time.Minute), nil, nil, nil)
 
 	var created atomic.Int64
 	var conflicts atomic.Int64
@@ -259,7 +318,7 @@ func TestHandlers_ConcurrentReservationsNeverOversell(t *testing.T) {
 			defer wg.Done()
 			body, _ := json.Marshal(domain.ReserveRequest{
 				UserID:     fmt.Sprintf("usr_%d", idx),
-				EventID:    "evt_demo_concert",
+				EventID:    "evt_diljit_blr",
 				TicketType: "VIP",
 				Quantity:   1,
 			})
@@ -293,10 +352,10 @@ func TestHandlers_ConcurrentReservationsNeverOversell(t *testing.T) {
 
 func TestHandlers_IdempotencyAndExpiredCheckoutAndRateLimit(t *testing.T) {
 	repo := newFakeRepo(10)
-	router := NewRouter(repo, ratelimit.NewMemoryLimiter(5, time.Minute), nil, nil)
+	tracker := ops.NewTracker(ops.BrokerStats{ActiveBroker: "redis", TopicOrStream: "flashsale:events"})
+	router := NewRouter(repo, ratelimit.NewMemoryLimiter(5, time.Minute), nil, tracker, nil)
 
-	// 1. Idempotency replay returns 200 and same ID
-	payload := `{"userId":"usr_alice","eventId":"evt_demo_concert","ticketType":"VIP","quantity":2,"idempotencyKey":"idem_abc"}`
+	payload := `{"userId":"usr_alice","eventId":"evt_diljit_blr","ticketType":"VIP","quantity":2,"idempotencyKey":"idem_abc"}`
 	req1 := httptest.NewRequest(http.MethodPost, "/api/reserve", bytes.NewBufferString(payload))
 	rec1 := httptest.NewRecorder()
 	router.ServeHTTP(rec1, req1)
@@ -311,8 +370,7 @@ func TestHandlers_IdempotencyAndExpiredCheckoutAndRateLimit(t *testing.T) {
 		t.Fatalf("expected 200 replay, got %d", rec2.Code)
 	}
 
-	// 2. Expired hold checkout returns 410 Gone
-	expPayload := `{"userId":"usr_alice","eventId":"evt_demo_concert","ticketType":"VIP","quantity":1,"expiresInSeconds":-1}`
+	expPayload := `{"userId":"usr_alice","eventId":"evt_diljit_blr","ticketType":"VIP","quantity":1,"expiresInSeconds":-1}`
 	expReq := httptest.NewRequest(http.MethodPost, "/api/reserve", bytes.NewBufferString(expPayload))
 	expRec := httptest.NewRecorder()
 	router.ServeHTTP(expRec, expReq)
@@ -326,7 +384,6 @@ func TestHandlers_IdempotencyAndExpiredCheckoutAndRateLimit(t *testing.T) {
 		t.Fatalf("expected 410 Gone on expired hold, got %d", chkRec.Code)
 	}
 
-	// 3. Bursting past rate limit returns 429
 	for i := 0; i < 3; i++ {
 		r := httptest.NewRequest(http.MethodPost, "/api/reserve", bytes.NewBufferString(payload))
 		w := httptest.NewRecorder()
@@ -337,5 +394,29 @@ func TestHandlers_IdempotencyAndExpiredCheckoutAndRateLimit(t *testing.T) {
 	router.ServeHTTP(w429, r429)
 	if w429.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 Too Many Requests, got %d", w429.Code)
+	}
+
+	// Verify Catalog, Seats & Telemetry endpoints
+	catRec := httptest.NewRecorder()
+	router.ServeHTTP(catRec, httptest.NewRequest(http.MethodGet, "/api/catalog", nil))
+	if catRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from /api/catalog, got %d", catRec.Code)
+	}
+
+	seatsRec := httptest.NewRecorder()
+	router.ServeHTTP(seatsRec, httptest.NewRequest(http.MethodGet, "/api/events/evt_diljit_blr/seats", nil))
+	if seatsRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from /api/events/.../seats, got %d", seatsRec.Code)
+	}
+
+	telRec := httptest.NewRecorder()
+	router.ServeHTTP(telRec, httptest.NewRequest(http.MethodGet, "/api/ops/telemetry", nil))
+	if telRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from /api/ops/telemetry, got %d", telRec.Code)
+	}
+	var snap ops.TelemetrySnapshot
+	_ = json.Unmarshal(telRec.Body.Bytes(), &snap)
+	if snap.TotalRequests < 5 || snap.RateLimit429 < 1 {
+		t.Fatalf("expected telemetry to record requests and 429s, got %+v", snap)
 	}
 }

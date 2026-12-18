@@ -9,42 +9,58 @@ import (
 	"time"
 
 	"github.com/Dhaval-pathak/flash-sale-ticketing-system/internal/config"
+	"github.com/Dhaval-pathak/flash-sale-ticketing-system/internal/logger"
 	"github.com/Dhaval-pathak/flash-sale-ticketing-system/internal/store"
 	"github.com/Dhaval-pathak/flash-sale-ticketing-system/internal/worker"
 	"github.com/redis/go-redis/v9"
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	cfg := config.Load()
+	log := logger.New(cfg.LogFormat, os.Stdout)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	dbStore, err := connectPostgres(ctx, cfg.DatabaseURL, logger)
+	dbStore, err := connectPostgres(ctx, cfg.DatabaseURL, log)
 	if err != nil {
-		logger.Error("worker failed connecting to postgres", "error", err)
+		log.Error("worker failed connecting to postgres", "error", err)
 		os.Exit(1)
 	}
 	defer dbStore.Close()
 
 	if err := dbStore.EnsureSchemaAndSeed(ctx); err != nil {
-		logger.Error("worker failed schema check", "error", err)
+		log.Error("worker failed schema check", "error", err)
 		os.Exit(1)
 	}
 
-	var publisher worker.EventPublisher = worker.NewLogPublisher(logger)
-	if opts, err := redis.ParseURL(cfg.RedisURL); err == nil {
-		rdb := redis.NewClient(opts)
-		defer func() { _ = rdb.Close() }()
-		pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		if err := rdb.Ping(pingCtx).Err(); err == nil {
-			publisher = worker.NewRedisStreamPublisher(rdb, cfg.RedisStreamKey)
-			logger.Info("worker publishing outbox events to Redis Streams", "stream", cfg.RedisStreamKey)
+	var publisher worker.EventPublisher = worker.NewLogPublisher(log)
+	usingKafka := false
+
+	if (cfg.EventBroker == "kafka" || cfg.EventBroker == "auto") && len(cfg.KafkaBrokers) > 0 {
+		if kPub, kErr := worker.NewKafkaPublisher(ctx, cfg.KafkaBrokers, cfg.KafkaTopic); kErr == nil {
+			defer kPub.Close()
+			publisher = kPub
+			usingKafka = true
+			log.Info("worker publishing outbox events to Kafka", "brokers", cfg.KafkaBrokers, "topic", cfg.KafkaTopic)
 		} else {
-			logger.Warn("redis unreachable; using structured log outbox sink", "error", err)
+			log.Warn("kafka unavailable; checking redis fallback", "error", kErr)
 		}
-		cancel()
+	}
+
+	if !usingKafka {
+		if opts, err := redis.ParseURL(cfg.RedisURL); err == nil {
+			rdb := redis.NewClient(opts)
+			defer func() { _ = rdb.Close() }()
+			pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			if err := rdb.Ping(pingCtx).Err(); err == nil {
+				publisher = worker.NewRedisStreamPublisher(rdb, cfg.RedisStreamKey)
+				log.Info("worker publishing outbox events to Redis", "stream", cfg.RedisStreamKey)
+			} else {
+				log.Warn("redis unreachable; using structured log outbox sink", "error", err)
+			}
+			cancel()
+		}
 	}
 
 	engine := worker.NewEngine(dbStore, publisher, worker.Options{
@@ -54,16 +70,16 @@ func main() {
 		BaseBackoff:     cfg.OutboxBaseBackoff,
 		OutboxPollEvery: cfg.OutboxPollEvery,
 		ExpirePollEvery: cfg.WorkerPollEvery,
-		Logger:          logger,
+		Logger:          log,
 	})
 
 	if err := engine.Run(ctx); err != nil {
-		logger.Error("worker stopped with error", "error", err)
+		log.Error("worker stopped with error", "error", err)
 		os.Exit(1)
 	}
 }
 
-func connectPostgres(ctx context.Context, dbURL string, logger *slog.Logger) (*store.Store, error) {
+func connectPostgres(ctx context.Context, dbURL string, log *slog.Logger) (*store.Store, error) {
 	var lastErr error
 	for attempt := 1; attempt <= 10; attempt++ {
 		s, err := store.New(ctx, dbURL)
@@ -71,7 +87,7 @@ func connectPostgres(ctx context.Context, dbURL string, logger *slog.Logger) (*s
 			return s, nil
 		}
 		lastErr = err
-		logger.Warn("worker waiting for postgres", "attempt", attempt, "error", err)
+		log.Warn("worker waiting for postgres", "attempt", attempt, "error", err)
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()

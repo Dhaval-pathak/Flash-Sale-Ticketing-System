@@ -1,652 +1,623 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  Zap, 
-  Ticket, 
-  Clock, 
-  CheckCircle2, 
-  AlertCircle, 
-  User, 
-  RefreshCw, 
-  Trash2, 
-  CreditCard, 
+import React, { useState, useEffect, useMemo } from 'react';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+  Search,
+  MapPin,
+  Calendar,
+  TrendingUp,
+  Clock,
+  CheckCircle2,
+  AlertCircle,
+  CreditCard,
   ShieldCheck,
-  ChevronRight,
-  Sparkles
+  Ticket,
+  Wrench,
+  RefreshCw,
+  Sparkles,
+  ArrowUpDown
 } from 'lucide-react';
+import Navbar from './components/Navbar';
+import SeatMapModal, { formatINR } from './components/SeatMapModal';
+import TelemetryView from './components/TelemetryView';
+import AdminView from './components/AdminView';
 
 const API_BASE = 'http://localhost:3000';
 
+async function fetchJSON(url) {
+  const res = await fetch(url);
+  if (!res.ok) {
+    const err = new Error(`HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  return res.json();
+}
+
 export default function App() {
-  const [users, setUsers] = useState([
-    { id: 'usr_alice', name: 'Alice Demo', email: 'alice@example.com' },
-    { id: 'usr_bob', name: 'Bob VIP', email: 'bob@example.com' },
-    { id: 'usr_charlie', name: 'Charlie Fan', email: 'charlie@example.com' }
-  ]);
+  const queryClient = useQueryClient();
+
   const [selectedUser, setSelectedUser] = useState('usr_alice');
-  const [events, setEvents] = useState([]);
-  const [reservations, setReservations] = useState([]);
-  const [orders, setOrders] = useState([]);
-  const [quantities, setQuantities] = useState({});
-  const [loading, setLoading] = useState(false);
-  const [apiOnline, setApiOnline] = useState(false);
+  const [activeTab, setActiveTab] = useState('discover');
+  const [themeMode, setThemeMode] = useState(() => localStorage.getItem('stagedrop_theme') || 'system');
+
+  const [categoryFilter, setCategoryFilter] = useState('All');
+  const [cityFilter, setCityFilter] = useState('All Cities');
+  const [sortBy, setSortBy] = useState('soonest');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [seatModalEventId, setSeatModalEventId] = useState(null);
   const [toast, setToast] = useState(null);
+
+  useEffect(() => {
+    localStorage.setItem('stagedrop_theme', themeMode);
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => {
+      const resolved = themeMode === 'system' ? (mq.matches ? 'dark' : 'light') : themeMode;
+      document.documentElement.setAttribute('data-theme', resolved);
+    };
+    apply();
+    mq.addEventListener('change', apply);
+    return () => mq.removeEventListener('change', apply);
+  }, [themeMode]);
 
   const showToast = (msg, type = 'success') => {
     setToast({ msg, type });
     setTimeout(() => setToast(null), 4000);
   };
 
-  // 1. Fetch system status and initial data
-  const fetchData = async () => {
-    try {
-      // Check health
-      const healthRes = await fetch(`${API_BASE}/health`).catch(() => null);
-      if (healthRes && healthRes.ok) {
-        setApiOnline(true);
-      } else {
-        setApiOnline(false);
-      }
+  const healthQuery = useQuery({
+    queryKey: ['health'],
+    queryFn: () => fetchJSON(`${API_BASE}/health`),
+    refetchInterval: 4000,
+    retry: 0
+  });
 
-      // Fetch users
-      const usersRes = await fetch(`${API_BASE}/api/users`).catch(() => null);
-      if (usersRes && usersRes.ok) {
-        const uData = await usersRes.json();
-        if (uData && uData.length > 0) setUsers(uData);
-      }
+  const apiOnline = Boolean(healthQuery.isSuccess && healthQuery.data?.status === 'ok');
+  const isMaintenance = healthQuery.isError || (healthQuery.isFetched && !apiOnline);
 
-      // Fetch events with deterministic tier ordering
-      const eventsRes = await fetch(`${API_BASE}/api/events`).catch(() => null);
-      if (eventsRes && eventsRes.ok) {
-        const eData = await eventsRes.json();
-        setEvents(eData);
-      }
+  const usersQuery = useQuery({
+    queryKey: ['users'],
+    queryFn: () => fetchJSON(`${API_BASE}/api/users`),
+    enabled: apiOnline,
+    placeholderData: [
+      { id: 'usr_alice', name: 'Aarav Mehta', email: 'aarav.mehta@stagedrop.in' },
+      { id: 'usr_bob', name: 'Rohan Kapoor', email: 'rohan.kapoor@stagedrop.in' },
+      { id: 'usr_charlie', name: 'Meera Nair', email: 'meera.nair@stagedrop.in' }
+    ]
+  });
 
-      // Fetch reservations for active buyer
-      if (selectedUser) {
-        const resRes = await fetch(`${API_BASE}/api/reservations?userId=${selectedUser}`).catch(() => null);
-        if (resRes && resRes.ok) {
-          const rData = await resRes.json();
-          setReservations(rData);
-        }
+  const catalogQuery = useQuery({
+    queryKey: ['catalog'],
+    queryFn: () => fetchJSON(`${API_BASE}/api/catalog`),
+    enabled: apiOnline,
+    refetchInterval: apiOnline ? 4000 : false
+  });
 
-        // Fetch confirmed orders
-        const ordRes = await fetch(`${API_BASE}/api/orders?userId=${selectedUser}`).catch(() => null);
-        if (ordRes && ordRes.ok) {
-          const oData = await ordRes.json();
-          setOrders(oData);
-        }
-      }
-    } catch (err) {
-      console.error('Error loading data:', err);
-    }
+  const reservationsQuery = useQuery({
+    queryKey: ['reservations', selectedUser],
+    queryFn: () => fetchJSON(`${API_BASE}/api/reservations?userId=${selectedUser}`),
+    enabled: apiOnline,
+    refetchInterval: apiOnline ? 4000 : false
+  });
+
+  const ordersQuery = useQuery({
+    queryKey: ['orders', selectedUser],
+    queryFn: () => fetchJSON(`${API_BASE}/api/orders?userId=${selectedUser}`),
+    enabled: apiOnline,
+    refetchInterval: apiOnline ? 4000 : false
+  });
+
+  const invalidateAll = () => {
+    queryClient.invalidateQueries({ queryKey: ['catalog'] });
+    queryClient.invalidateQueries({ queryKey: ['reservations'] });
+    queryClient.invalidateQueries({ queryKey: ['orders'] });
   };
 
-  useEffect(() => {
-    fetchData();
-    const interval = setInterval(fetchData, 4000);
-    return () => clearInterval(interval);
-  }, [selectedUser]);
-
-  // Handle Reserve Action
-  const handleReserve = async (eventId, ticketType) => {
-    const qty = quantities[`${eventId}_${ticketType}`] || 1;
-    setLoading(true);
-    try {
-      const res = await fetch(`${API_BASE}/api/reserve`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          userId: selectedUser,
-          eventId,
-          ticketType,
-          quantity: qty,
-          idempotencyKey: `idem_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`
-        })
-      });
-
-      const data = await res.json();
-      if (res.status === 201) {
-        showToast(`🎉 Reserved ${qty} ${ticketType} tickets! 5-minute hold active.`, 'success');
-        fetchData();
-      } else if (res.status === 409) {
-        showToast('❌ Sold Out! Insufficient inventory remaining.', 'error');
-      } else {
-        showToast(`❌ ${data.error || 'Reservation failed'}`, 'error');
-      }
-    } catch (err) {
-      showToast(`Network error: ${err.message}`, 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Handle Checkout Action
-  const handleCheckout = async (reservationId) => {
-    setLoading(true);
-    try {
+  const checkoutMutation = useMutation({
+    mutationFn: async (reservationId) => {
       const res = await fetch(`${API_BASE}/api/checkout/${reservationId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           userId: selectedUser,
-          paymentReference: `pay_demo_${Math.random().toString(36).substring(2, 8)}`,
-          idempotencyKey: `pay_idem_${Date.now()}`
+          paymentReference: `pay_${Math.random().toString(36).slice(2, 8)}`,
+          idempotencyKey: `chk_${Date.now()}`
         })
       });
-
       const data = await res.json();
-      if (res.status === 200 || res.status === 201) {
-        showToast(`🎟️ Payment confirmed! Order ${data.orderId} placed successfully.`, 'success');
-        fetchData();
-      } else if (res.status === 410) {
-        showToast('⚠️ Reservation expired! Tickets have been returned to available stock.', 'error');
-        fetchData();
-      } else {
-        showToast(`❌ ${data.error || 'Payment failed'}`, 'error');
+      if (!res.ok) {
+        const err = new Error(data.error || 'Checkout failed');
+        err.status = res.status;
+        throw err;
       }
-    } catch (err) {
-      showToast(`Checkout error: ${err.message}`, 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Sweep Expired Holds
-  const handleSweep = async () => {
-    try {
-      const res = await fetch(`${API_BASE}/api/worker/expire-now`, { method: 'POST' });
-      const data = await res.json();
-      if (data.expiredCount > 0) {
-        showToast(`🧹 Swept and freed ${data.expiredCount} expired ticket hold(s)!`, 'success');
+      return data;
+    },
+    onSuccess: (data) => {
+      showToast(`Payment confirmed! Order ${data.orderId}`, 'success');
+      invalidateAll();
+    },
+    onError: (err) => {
+      if (err.status === 410) {
+        showToast('Hold expired — seats returned to available pool.', 'error');
       } else {
-        showToast('No holds currently expired.', 'info');
+        showToast(err.message || 'Checkout failed', 'error');
       }
-      fetchData();
-    } catch (err) {
-      showToast(`Sweep failed: ${err.message}`, 'error');
+      invalidateAll();
     }
-  };
+  });
 
-  // Admin Database Reset
-  const handleResetDb = async () => {
-    if (!window.confirm('Reset database? This will clear all holds/orders and restore tickets to full capacity.')) {
-      return;
-    }
-    try {
-      const res = await fetch(`${API_BASE}/api/admin/reset`, { method: 'POST' });
-      if (res.ok) {
-        showToast('🔄 Database reset to clean initial state. Full capacity restored.', 'success');
-        fetchData();
-      } else {
-        showToast('Failed to reset database.', 'error');
-      }
-    } catch (err) {
-      showToast(`Reset error: ${err.message}`, 'error');
-    }
-  };
+  const users = usersQuery.data || [];
+  const catalog = catalogQuery.data || [];
+  const reservations = reservationsQuery.data || [];
+  const orders = ordersQuery.data || [];
 
-  const activeBuyer = users.find(u => u.id === selectedUser) || { name: selectedUser, id: selectedUser };
+  const categories = ['All', ...new Set(catalog.map((e) => e.category))];
+  const cities = ['All Cities', ...new Set(catalog.map((e) => e.city))];
+
+  const filteredEvents = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = catalog.filter((ev) => {
+      const matchCat = categoryFilter === 'All' || ev.category === categoryFilter;
+      const matchCity = cityFilter === 'All Cities' || ev.city === cityFilter;
+      const matchQ = !q || ev.title.toLowerCase().includes(q) || ev.city.toLowerCase().includes(q) || ev.venue.toLowerCase().includes(q);
+      return matchCat && matchCity && matchQ;
+    });
+
+    return [...list].sort((a, b) => {
+      if (sortBy === 'price_asc') return parseFloat(a.lowestPrice) - parseFloat(b.lowestPrice);
+      if (sortBy === 'filling') return a.totalRemaining / (a.totalCapacity || 1) - b.totalRemaining / (b.totalCapacity || 1);
+      return new Date(a.startsAt).getTime() - new Date(b.startsAt).getTime();
+    });
+  }, [catalog, categoryFilter, cityFilter, searchQuery, sortBy]);
+
+  const spotlightEvent = useMemo(
+    () => catalog.find((e) => e.eventId === 'evt_diljit_blr') || catalog[0] || null,
+    [catalog]
+  );
+
+  const pendingHolds = reservations.filter((r) => r.status === 'PENDING');
+  const activeBuyer = users.find((u) => u.id === selectedUser) || { name: selectedUser };
 
   return (
-    <div className="app-container">
-      {/* Toast Alert */}
+    <div className="min-h-screen">
       {toast && (
-        <div style={{
-          position: 'fixed',
-          top: '20px',
-          right: '20px',
-          zIndex: 9999,
-          background: toast.type === 'error' ? '#450a0a' : toast.type === 'info' ? '#0f172a' : '#064e3b',
-          border: `1px solid ${toast.type === 'error' ? '#ef4444' : toast.type === 'info' ? '#38bdf8' : '#10b981'}`,
-          color: '#fff',
-          padding: '12px 20px',
-          borderRadius: '8px',
-          boxShadow: '0 10px 25px rgba(0,0,0,0.5)',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '10px',
-          fontSize: '14px',
-          fontWeight: 600
-        }} className="animate-in">
-          {toast.type === 'error' ? <AlertCircle size={18} color="#f87171" /> : <CheckCircle2 size={18} color="#34d399" />}
-          {toast.msg}
+        <div
+          className={`fixed bottom-5 right-5 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl bg-[var(--bg-surface)] border shadow-2xl text-xs font-semibold ${
+            toast.type === 'error'
+              ? 'border-rose-500/60 text-rose-400'
+              : toast.type === 'info'
+              ? 'border-sky-500/60 text-sky-400'
+              : 'border-emerald-500/60 text-emerald-400'
+          }`}
+        >
+          {toast.type === 'error' ? <AlertCircle size={16} /> : <CheckCircle2 size={16} />}
+          <span className="text-[var(--text-primary)]">{toast.msg}</span>
         </div>
       )}
 
-      {/* Top Navbar */}
-      <header style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        padding: '1rem 1.5rem',
-        marginBottom: '1.5rem',
-        borderBottom: '1px solid var(--border-subtle)'
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-          <div style={{
-            background: 'linear-gradient(135deg, #0284c7, #0ea5e9)',
-            padding: '8px',
-            borderRadius: '10px',
-            display: 'flex',
-            boxShadow: '0 0 16px rgba(14, 165, 233, 0.3)'
-          }}>
-            <Zap size={22} color="#fff" />
-          </div>
-          <div>
-            <h1 style={{ fontSize: '1.25rem', fontWeight: 800, letterSpacing: '-0.02em' }}>
-              Flash-Sale Ticketing Portal
-            </h1>
-            <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-              High-concurrency reservation engine with PostgreSQL row-level locks
+      <Navbar
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        users={users}
+        selectedUser={selectedUser}
+        onSelectUser={setSelectedUser}
+        themeMode={themeMode}
+        onChangeTheme={setThemeMode}
+        apiOnline={apiOnline}
+        passesCount={pendingHolds.length + orders.length}
+      />
+
+      <main className="max-w-5xl mx-auto px-4 sm:px-6 py-7 pb-16 space-y-7">
+        {isMaintenance ? (
+          <section className="max-w-lg mx-auto my-10 p-8 sm:p-10 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-xl text-center flex flex-col items-center gap-4">
+            <div className="w-14 h-14 rounded-2xl bg-[var(--warning-soft)] text-[var(--warning)] flex items-center justify-center">
+              <Wrench size={26} />
+            </div>
+            <span className="px-3 py-1 rounded-full text-[11px] font-bold bg-[var(--danger-soft)] text-[var(--danger)]">
+              503 · SERVICE UNAVAILABLE
+            </span>
+            <h1 className="text-2xl font-extrabold tracking-tight">StageDrop is Under Maintenance</h1>
+            <p className="text-sm text-[var(--text-secondary)] max-w-md">
+              We cannot reach the Go ticketing backend right now. Existing reservations and seat locks remain safely persisted in PostgreSQL—reconnecting automatically every 4 seconds.
             </p>
-          </div>
-        </div>
-
-        {/* Action Controls */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            fontSize: '12px',
-            fontWeight: 600,
-            padding: '5px 12px',
-            borderRadius: '9999px',
-            background: apiOnline ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)',
-            border: `1px solid ${apiOnline ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`,
-            color: apiOnline ? '#34d399' : '#f87171'
-          }}>
-            <span style={{
-              width: '8px',
-              height: '8px',
-              borderRadius: '50%',
-              background: apiOnline ? '#10b981' : '#ef4444'
-            }} className={apiOnline ? 'animate-pulse' : ''} />
-            {apiOnline ? 'API Connected' : 'API Offline'}
-          </div>
-
-          <button onClick={handleSweep} className="btn btn-secondary" title="Sweep expired holds" style={{ padding: '6px 12px', fontSize: '12px' }}>
-            <Clock size={14} /> Sweep Expired
-          </button>
-
-          <button onClick={handleResetDb} className="btn btn-danger" title="Clean database and restore full stock" style={{ padding: '6px 12px', fontSize: '12px' }}>
-            <Trash2 size={14} /> Reset Database
-          </button>
-        </div>
-      </header>
-
-      {/* 3-Step Lifecycle Visual Guide */}
-      <section className="glass-panel" style={{ padding: '1rem 1.5rem', marginBottom: '1.75rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-            <div style={{ width: '28px', height: '28px', borderRadius: '50%', background: '#0284c7', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '13px' }}>1</div>
-            <div>
-              <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-main)' }}>Select Profile</div>
-              <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Choose active demo buyer</div>
-            </div>
-          </div>
-          <ChevronRight size={18} color="#475569" />
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-            <div style={{ width: '28px', height: '28px', borderRadius: '50%', background: '#059669', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '13px' }}>2</div>
-            <div>
-              <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-main)' }}>Reserve Tickets</div>
-              <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>5-minute temporary DB row-lock</div>
-            </div>
-          </div>
-          <ChevronRight size={18} color="#475569" />
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-            <div style={{ width: '28px', height: '28px', borderRadius: '50%', background: '#7c3aed', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '13px' }}>3</div>
-            <div>
-              <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-main)' }}>Pay & Confirm</div>
-              <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Idempotent order & digital ticket pass</div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Active Buyer Selection Tabs */}
-      <section style={{ marginBottom: '2rem' }}>
-        <div style={{ fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--text-dim)', marginBottom: '0.65rem' }}>
-          Active Purchasing Account
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.85rem' }}>
-          {users.map(u => {
-            const isSelected = selectedUser === u.id;
-            return (
-              <div 
-                key={u.id}
-                onClick={() => setSelectedUser(u.id)}
-                style={{
-                  cursor: 'pointer',
-                  padding: '1rem',
-                  borderRadius: '10px',
-                  background: isSelected ? 'rgba(2, 132, 199, 0.12)' : 'var(--bg-card)',
-                  border: `2px solid ${isSelected ? '#38bdf8' : 'var(--border-subtle)'}`,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '0.85rem',
-                  transition: 'all 0.2s ease',
-                  boxShadow: isSelected ? '0 0 16px rgba(56, 189, 248, 0.2)' : 'none'
-                }}
-              >
-                <div style={{
-                  width: '40px',
-                  height: '40px',
-                  borderRadius: '50%',
-                  background: isSelected ? '#0284c7' : '#334155',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: '#fff',
-                  fontWeight: 700
-                }}>
-                  {u.name.charAt(0)}
-                </div>
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontWeight: 700, fontSize: '14px', color: isSelected ? '#38bdf8' : 'var(--text-main)' }}>
-                    {u.name}
-                  </div>
-                  <div style={{ fontSize: '12px', color: 'var(--text-muted)' }} className="mono">
-                    {u.id}
-                  </div>
-                </div>
-                {isSelected && <CheckCircle2 size={18} color="#38bdf8" />}
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Main 2-Column Dashboard */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '2rem', alignItems: 'start' }}>
-        
-        {/* Left Column: Live Event & Deterministic Tiers */}
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
-            <div>
-              <h2 style={{ fontSize: '1.25rem', fontWeight: 800 }}>Demo Concert Flash-Sale</h2>
-              <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-                Tiers sorted deterministically by price (VIP first, General second)
-              </p>
-            </div>
-            <span className="badge badge-in-stock">Sale Live</span>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-            {events.length === 0 ? (
-              <div className="glass-panel" style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>
-                Loading event inventory...
-              </div>
-            ) : (
-              events.map((tier) => {
-                const total = parseInt(tier.total_capacity, 10);
-                const remaining = parseInt(tier.remaining_capacity, 10);
-                const price = parseFloat(tier.price).toFixed(2);
-                const isVip = tier.ticket_type === 'VIP';
-                const ratio = total > 0 ? (remaining / total) * 100 : 0;
-                const isSoldOut = remaining <= 0;
-                const formKey = `${tier.event_id}_${tier.ticket_type}`;
-                const currentQty = quantities[formKey] || 1;
-
-                return (
-                  <div 
-                    key={tier.ticket_type} 
-                    className="glass-panel" 
-                    style={{
-                      padding: '1.4rem',
-                      borderLeft: `5px solid ${isVip ? '#f59e0b' : '#38bdf8'}`,
-                      transition: 'border-color 0.2s ease'
-                    }}
+            <button
+              onClick={() => healthQuery.refetch()}
+              disabled={healthQuery.isFetching}
+              className="mt-2 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold bg-gradient-to-r from-violet-600 to-indigo-600 text-white hover:opacity-95 transition disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw size={14} className={healthQuery.isFetching ? 'animate-spin' : ''} />
+              {healthQuery.isFetching ? 'Checking Server...' : 'Retry Connection'}
+            </button>
+          </section>
+        ) : (
+          <>
+            {activeTab === 'discover' && (
+              <>
+                {/* Featured Drop Spotlight Banner */}
+                {spotlightEvent && (
+                  <section
+                    style={{ background: spotlightEvent.posterGradient }}
+                    className="relative overflow-hidden rounded-2xl p-6 sm:p-7 text-white shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-5"
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                        <span className={`badge ${isVip ? 'badge-vip' : 'badge-general'}`}>
-                          {isVip && <Sparkles size={12} />}
-                          {tier.ticket_type} Tier
+                    {spotlightEvent.imageUrl && (
+                      <img
+                        src={spotlightEvent.imageUrl}
+                        alt={spotlightEvent.title}
+                        className="absolute inset-0 w-full h-full object-cover opacity-45 mix-blend-luminosity pointer-events-none"
+                      />
+                    )}
+                    <div className="absolute inset-0 bg-gradient-to-r from-slate-950/90 via-slate-950/65 to-slate-950/35 pointer-events-none" />
+                    <div className="relative z-10 space-y-2 max-w-xl">
+                      <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-black/40 backdrop-blur-sm text-[11px] font-bold tracking-wide uppercase">
+                        <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                        <Sparkles size={12} /> Flash Drop Spotlight · {spotlightEvent.city}
+                      </div>
+                      <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight leading-tight">
+                        {spotlightEvent.title}
+                      </h2>
+                      <p className="text-xs sm:text-sm text-white/90 leading-relaxed">
+                        {spotlightEvent.description}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-white/90 font-medium">
+                        <span className="inline-flex items-center gap-1.5">
+                          <MapPin size={13} /> {spotlightEvent.venue}
                         </span>
-                        <span style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--text-main)' }}>
-                          ${price}
+                        <span className="inline-flex items-center gap-1.5">
+                          <Calendar size={13} />
+                          {new Date(spotlightEvent.startsAt).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })}
                         </span>
                       </div>
-
-                      <span className={`badge ${isSoldOut ? 'badge-sold-out' : remaining <= 2 ? 'badge-low-stock' : 'badge-in-stock'}`}>
-                        {isSoldOut ? 'SOLD OUT' : `${remaining} OF ${total} LEFT`}
-                      </span>
                     </div>
 
-                    {/* Progress Bar */}
-                    <div style={{ marginBottom: '1.2rem' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: 'var(--text-muted)', marginBottom: '4px' }}>
-                        <span>Capacity</span>
-                        <span>{remaining} / {total} remaining</span>
+                    <div className="relative z-10 shrink-0 bg-black/45 backdrop-blur-md border border-white/20 rounded-2xl p-4 min-w-[210px] space-y-3">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-white/80">Starts from</span>
+                        <span className="font-mono font-bold text-emerald-300">
+                          {spotlightEvent.totalRemaining} seats left
+                        </span>
                       </div>
-                      <div style={{ width: '100%', height: '8px', background: '#334155', borderRadius: '4px', overflow: 'hidden' }}>
-                        <div style={{
-                          width: `${ratio}%`,
-                          height: '100%',
-                          background: isSoldOut ? '#ef4444' : isVip ? 'linear-gradient(to right, #f59e0b, #d97706)' : 'linear-gradient(to right, #0284c7, #38bdf8)',
-                          transition: 'width 0.3s ease'
-                        }} />
-                      </div>
-                    </div>
-
-                    {/* Quantity Selector & Reserve Button */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                        <label style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Qty:</label>
-                        <select 
-                          disabled={isSoldOut}
-                          value={currentQty}
-                          onChange={(e) => setQuantities({ ...quantities, [formKey]: parseInt(e.target.value, 10) })}
-                          style={{
-                            background: '#0f172a',
-                            color: '#fff',
-                            border: '1px solid #334155',
-                            borderRadius: '6px',
-                            padding: '6px 10px',
-                            fontSize: '13px',
-                            cursor: 'pointer'
-                          }}
-                        >
-                          {[1, 2, 3, 4, 5].filter(q => q <= remaining).map(q => (
-                            <option key={q} value={q}>{q}</option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <button 
-                        disabled={isSoldOut || loading}
-                        onClick={() => handleReserve(tier.event_id, tier.ticket_type)}
-                        className={`btn ${isVip ? 'btn-primary' : 'btn-primary'}`}
-                        style={{ flex: 1 }}
+                      <div className="text-2xl font-extrabold">{formatINR(spotlightEvent.lowestPrice)}</div>
+                      <button
+                        onClick={() => setSeatModalEventId(spotlightEvent.eventId)}
+                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white text-slate-900 font-bold text-xs hover:bg-slate-100 transition cursor-pointer"
                       >
-                        <Zap size={16} />
-                        {isSoldOut ? 'Sold Out' : `Reserve ${(currentQty * parseFloat(tier.price)).toFixed(2)} USD (Hold 5m)`}
+                        <Ticket size={14} /> Select Seats Now
                       </button>
                     </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
+                  </section>
+                )}
 
-        {/* Right Column: Active Holds Station (5-Min Countdown) */}
-        <div>
-          <div style={{ marginBottom: '1rem' }}>
-            <h2 style={{ fontSize: '1.25rem', fontWeight: 800 }}>Active 5-Minute Holds</h2>
-            <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-              Reserved for <strong>{activeBuyer.name}</strong> with database lock
-            </p>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-            {reservations.length === 0 ? (
-              <div className="glass-panel" style={{ padding: '2rem', textAlign: 'center' }}>
-                <Clock size={36} color="#475569" style={{ margin: '0 auto 0.75rem' }} />
-                <div style={{ fontWeight: 600, fontSize: '14px', color: 'var(--text-muted)' }}>No Active Holds</div>
-                <p style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '4px' }}>
-                  Select tickets on the left and click Reserve to lock seats for 5 minutes.
-                </p>
-              </div>
-            ) : (
-              reservations.map((res) => (
-                <ReservationCard 
-                  key={res.reservationId} 
-                  res={res} 
-                  onCheckout={handleCheckout} 
-                  loading={loading}
-                />
-              ))
-            )}
-          </div>
-
-          {/* Confirmed Orders (Digital Wallet) */}
-          <div style={{ marginTop: '2.5rem' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1rem' }}>
-              <ShieldCheck size={20} color="#10b981" />
-              <h2 style={{ fontSize: '1.25rem', fontWeight: 800 }}>My Confirmed Tickets</h2>
-            </div>
-
-            {orders.length === 0 ? (
-              <div className="glass-panel" style={{ padding: '1.5rem', textAlign: 'center', color: 'var(--text-dim)', fontSize: '13px' }}>
-                No completed purchases yet. Complete a checkout above to view your digital ticket passes.
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-                {orders.map((ord) => (
-                  <div key={ord.id} className="ticket-stub" style={{ padding: '1.2rem' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                      <span style={{ fontWeight: 800, fontSize: '15px' }}>{ord.event_title || 'Demo Concert'}</span>
-                      <span className="badge badge-in-stock">CONFIRMED</span>
+                {/* Search, City & Category Filters */}
+                <section className="rounded-2xl p-5 bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-sm space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h1 className="text-lg sm:text-xl font-extrabold tracking-tight">
+                        All Live Experiences ({filteredEvents.length})
+                      </h1>
+                      <p className="text-xs text-[var(--text-secondary)]">
+                        Click any event to open its live stage seat map with dynamic surge pricing.
+                      </p>
                     </div>
-                    <div style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '0.5rem' }}>
-                      Tier: <b>{ord.ticket_type}</b> &nbsp;|&nbsp; Quantity: <b>{ord.quantity}</b> &nbsp;|&nbsp; Paid: <b>${ord.amount}</b>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-dim)' }} className="mono">
-                      <span>Order: {ord.id}</span>
-                      <span>{new Date(ord.created_at).toLocaleTimeString()}</span>
+
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="relative">
+                        <Search size={14} className="absolute left-3 top-2.5 text-[var(--text-muted)]" />
+                        <input
+                          placeholder="Search artist, venue..."
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          className="pl-8 pr-3 py-2 w-48 sm:w-56 rounded-xl text-xs bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)] focus:border-[var(--accent)] outline-none"
+                        />
+                      </div>
+
+                      <select
+                        aria-label="Filter by City"
+                        value={cityFilter}
+                        onChange={(e) => setCityFilter(e.target.value)}
+                        className="px-3 py-2 rounded-xl text-xs font-semibold bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)] focus:border-[var(--accent)] outline-none cursor-pointer"
+                      >
+                        {cities.map((c) => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+
+                      <div className="relative flex items-center">
+                        <ArrowUpDown size={13} className="absolute left-2.5 text-[var(--text-muted)] pointer-events-none" />
+                        <select
+                          aria-label="Sort Events"
+                          value={sortBy}
+                          onChange={(e) => setSortBy(e.target.value)}
+                          className="pl-7 pr-3 py-2 rounded-xl text-xs font-semibold bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)] focus:border-[var(--accent)] outline-none cursor-pointer"
+                        >
+                          <option value="soonest">Soonest</option>
+                          <option value="price_asc">Lowest Price</option>
+                          <option value="filling">Filling Fast</option>
+                        </select>
+                      </div>
                     </div>
                   </div>
-                ))}
+
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {categories.map((cat) => (
+                      <button
+                        key={cat}
+                        onClick={() => setCategoryFilter(cat)}
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+                          categoryFilter === cat
+                            ? 'bg-[var(--accent)] text-white'
+                            : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+
+                {/* Shimmer Skeletons or 10+ Event Cards */}
+                {catalogQuery.isPending ? (
+                  <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                    {[1, 2, 3, 4, 5, 6].map((n) => (
+                      <div key={n} className="h-64 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] animate-pulse" />
+                    ))}
+                  </section>
+                ) : (
+                  <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                    {filteredEvents.map((ev) => {
+                      const maxSurge = Math.max(...ev.tiers.map((t) => t.surge_pct || 0), 0);
+                      const soldOut = ev.totalRemaining <= 0;
+                      return (
+                        <article
+                          key={ev.eventId}
+                          className="rounded-2xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:-translate-y-0.5 transition flex flex-col shadow-sm"
+                        >
+                          <div
+                            style={{ background: ev.posterGradient }}
+                            className="group relative h-40 overflow-hidden text-white flex flex-col justify-between p-4"
+                          >
+                            {ev.imageUrl && (
+                              <img
+                                src={ev.imageUrl}
+                                alt={ev.title}
+                                loading="lazy"
+                                className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                              />
+                            )}
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-black/25" />
+                            <div className="relative z-10 flex items-center justify-between gap-2">
+                              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-black/55 backdrop-blur-sm">
+                                {ev.category}
+                              </span>
+                              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white/20 backdrop-blur-sm">
+                                {ev.badgeLabel}
+                              </span>
+                            </div>
+                            <h3 className="relative z-10 text-base font-extrabold leading-snug drop-shadow">{ev.title}</h3>
+                          </div>
+
+                          <div className="p-4 flex flex-col gap-3 flex-1">
+                            <div className="text-xs text-[var(--text-secondary)] space-y-1">
+                              <div className="flex items-center gap-1.5">
+                                <Calendar size={13} className="text-[var(--accent-bright)] shrink-0" />
+                                {new Date(ev.startsAt).toLocaleDateString('en-IN', {
+                                  weekday: 'short',
+                                  day: 'numeric',
+                                  month: 'short',
+                                  hour: '2-digit',
+                                  minute: '2-digit'
+                                })}
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <MapPin size={13} className="text-[var(--accent-bright)] shrink-0" />
+                                <span className="truncate">{ev.venue} · {ev.city}</span>
+                              </div>
+                            </div>
+
+                            <div className="mt-auto pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
+                              <div>
+                                <div className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                                  <span>From</span>
+                                  {maxSurge > 0 && (
+                                    <span className="inline-flex items-center gap-0.5 text-[var(--warning)] font-bold">
+                                      <TrendingUp size={11} /> Surge
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-lg font-extrabold leading-tight">{formatINR(ev.lowestPrice)}</div>
+                                <div className={`text-[11px] ${ev.totalRemaining <= 10 ? 'text-[var(--warning)] font-semibold' : 'text-[var(--text-muted)]'}`}>
+                                  {soldOut ? 'Sold Out' : `${ev.totalRemaining} seats left`}
+                                </div>
+                              </div>
+
+                              <button
+                                onClick={() => setSeatModalEventId(ev.eventId)}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-gradient-to-r from-violet-600 to-indigo-600 text-white hover:opacity-95 transition cursor-pointer"
+                              >
+                                <Ticket size={14} /> Book Tickets
+                              </button>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </section>
+                )}
+              </>
+            )}
+
+            {activeTab === 'passes' && (
+              <div className="space-y-6">
+                <div>
+                  <h2 className="text-xl font-extrabold">Passes &amp; Active Holds — {activeBuyer.name}</h2>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Active 5-minute seat locks waiting for checkout and confirmed perforated digital passes.
+                  </p>
+                </div>
+
+                <div className="space-y-3">
+                  <h3 className="text-xs font-bold tracking-wider uppercase text-[var(--text-secondary)]">
+                    Active Seat Holds ({pendingHolds.length})
+                  </h3>
+                  {pendingHolds.length === 0 ? (
+                    <div className="rounded-2xl p-6 text-center text-xs text-[var(--text-muted)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+                      No active 5-minute holds. Open any event in Discover to pick seats.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      {pendingHolds.map((res) => (
+                        <HoldCard
+                          key={res.reservationId}
+                          res={res}
+                          onCheckout={(id) => checkoutMutation.mutate(id)}
+                          loading={checkoutMutation.isPending}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-3">
+                  <h3 className="flex items-center gap-1.5 text-xs font-bold tracking-wider uppercase text-[var(--text-secondary)]">
+                    <ShieldCheck size={15} className="text-[var(--success)]" /> Confirmed Digital Passes ({orders.length})
+                  </h3>
+                  {orders.length === 0 ? (
+                    <div className="rounded-2xl p-6 text-center text-xs text-[var(--text-muted)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+                      No confirmed passes yet for {activeBuyer.name}.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      {orders.map((ord) => (
+                        <div
+                          key={ord.id}
+                          className="ticket-perforated rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] border-l-4 border-l-emerald-500 p-5 flex items-center justify-between gap-4 shadow-sm"
+                        >
+                          <div className="space-y-1.5 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-extrabold text-sm truncate">{ord.event_title}</span>
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[var(--success-soft)] text-[var(--success)]">
+                                CONFIRMED
+                              </span>
+                            </div>
+                            <div className="text-xs text-[var(--text-secondary)] truncate">
+                              {ord.venue} · {ord.city}{ord.showtime_label ? ` · ${ord.showtime_label}` : ''}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
+                              <span className="px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] font-semibold">{ord.ticket_type}</span>
+                              <span className="px-2 py-0.5 rounded-md bg-[var(--accent-soft)] text-[var(--accent-bright)] font-mono font-bold">
+                                {ord.seat_labels || `${ord.quantity}x`}
+                              </span>
+                              <span className="font-extrabold">{formatINR(ord.amount)}</span>
+                            </div>
+                            <div className="font-mono text-[10.5px] text-[var(--text-muted)] pt-1">
+                              {ord.id} · {new Date(ord.created_at).toLocaleTimeString()}
+                            </div>
+                          </div>
+
+                          <div className="pl-3 border-l border-dashed border-[var(--border-strong)] shrink-0 flex flex-col items-center gap-1">
+                            <QrStub seed={ord.id} />
+                            <span className="font-mono text-[9px] text-[var(--text-muted)]">ENTRY QR</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
-          </div>
-        </div>
 
-      </div>
+            {activeTab === 'telemetry' && (
+              <TelemetryView apiBase={API_BASE} showToast={showToast} />
+            )}
+
+            {activeTab === 'admin' && (
+              <AdminView apiBase={API_BASE} catalog={catalog} onRefresh={invalidateAll} showToast={showToast} />
+            )}
+          </>
+        )}
+      </main>
+
+      {seatModalEventId && apiOnline && (
+        <SeatMapModal
+          apiBase={API_BASE}
+          eventId={seatModalEventId}
+          selectedUser={selectedUser}
+          onClose={() => setSeatModalEventId(null)}
+          onBooked={(nextTab) => {
+            invalidateAll();
+            if (nextTab) setActiveTab(nextTab);
+          }}
+          showToast={showToast}
+        />
+      )}
     </div>
   );
 }
 
-// Subcomponent: Reservation Card with Live Second-by-Second Countdown
-function ReservationCard({ res, onCheckout, loading }) {
+function QrStub({ seed }) {
+  const cells = [];
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  for (let r = 0; r < 7; r++) {
+    for (let c = 0; c < 7; c++) {
+      const corner = (r < 2 && c < 2) || (r < 2 && c > 4) || (r > 4 && c < 2);
+      const on = corner || (((hash >> ((r * 7 + c) % 24)) ^ (r + c)) & 1) === 1;
+      if (on) {
+        cells.push(<rect key={`${r}_${c}`} x={c * 8 + 2} y={r * 8 + 2} width="6.5" height="6.5" rx="1.2" fill="currentColor" />);
+      }
+    }
+  }
+  return (
+    <svg width="58" height="58" viewBox="0 0 60 60" className="text-[var(--text-primary)] bg-[var(--bg-elevated)] p-1 rounded-lg border border-[var(--border-subtle)]">
+      {cells}
+    </svg>
+  );
+}
+
+function HoldCard({ res, onCheckout, loading }) {
   const [timeLeft, setTimeLeft] = useState(0);
-  const [isExpired, setIsExpired] = useState(false);
 
   useEffect(() => {
-    const expiresAt = new Date(res.expiresAt).getTime();
+    const exp = new Date(res.expiresAt).getTime();
+    const tick = () => setTimeLeft(Math.max(0, Math.floor((exp - Date.now()) / 1000)));
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [res.expiresAt]);
 
-    const updateTimer = () => {
-      const now = Date.now();
-      const diff = Math.floor((expiresAt - now) / 1000);
-      if (diff <= 0 || res.status === 'EXPIRED') {
-        setTimeLeft(0);
-        setIsExpired(true);
-      } else {
-        setTimeLeft(diff);
-        setIsExpired(false);
-      }
-    };
-
-    updateTimer();
-    const interval = setInterval(updateTimer, 1000);
-    return () => clearInterval(interval);
-  }, [res.expiresAt, res.status]);
-
-  const mins = Math.floor(timeLeft / 60);
-  const secs = timeLeft % 60;
-  const isPaid = res.status === 'PAID';
+  const mins = String(Math.floor(timeLeft / 60)).padStart(2, '0');
+  const secs = String(timeLeft % 60).padStart(2, '0');
+  const expired = timeLeft <= 0;
 
   return (
-    <div 
-      className="glass-panel" 
-      style={{
-        padding: '1.25rem',
-        borderLeft: `4px solid ${isPaid ? '#10b981' : isExpired ? '#ef4444' : '#38bdf8'}`,
-        boxShadow: isPaid ? 'var(--glow-emerald)' : isExpired ? 'none' : 'var(--glow-cyan)'
-      }}
+    <div
+      className={`rounded-2xl p-4 bg-[var(--bg-surface)] border border-[var(--border-subtle)] border-l-4 ${
+        expired ? 'border-l-rose-500' : 'border-l-amber-500'
+      } flex flex-col gap-3 shadow-sm`}
     >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-        <strong style={{ fontSize: '14px' }}>{res.eventTitle || 'Demo Concert'}</strong>
-        <span className={`badge ${isPaid ? 'badge-in-stock' : isExpired ? 'badge-sold-out' : 'badge-vip'}`}>
-          {isPaid ? 'PAID' : isExpired ? 'EXPIRED' : 'HOLD ACTIVE'}
+      <div className="flex items-center justify-between gap-2">
+        <strong className="text-sm font-bold truncate">{res.eventTitle}</strong>
+        <span
+          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-mono text-[11px] font-bold ${
+            expired ? 'bg-[var(--danger-soft)] text-[var(--danger)]' : 'bg-[var(--warning-soft)] text-[var(--warning)]'
+          }`}
+        >
+          <Clock size={11} /> {expired ? 'EXPIRED' : `${mins}:${secs}`}
         </span>
       </div>
-
-      <div style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '0.4rem' }}>
-        Buyer: <b>{res.userName}</b> ({res.userId})
+      <div className="text-xs text-[var(--text-secondary)]">
+        {res.showtimeLabel ? <>{res.showtimeLabel} · </> : null}
+        Tier: <b className="text-[var(--text-primary)]">{res.ticketType}</b> · Seats:{' '}
+        <b className="font-mono text-[var(--text-primary)]">{res.seatLabels || `${res.quantity}x`}</b> · Total:{' '}
+        <b className="text-[var(--text-primary)]">{formatINR(res.totalPrice)}</b>
       </div>
-
-      <div style={{ fontSize: '13px', marginBottom: '0.85rem' }}>
-        Tier: <b>{res.ticketType}</b> &nbsp;|&nbsp; Qty: <b>{res.quantity}</b> &nbsp;|&nbsp; Total: <b>${res.totalPrice}</b>
-      </div>
-
-      {/* Live Second-by-Second Countdown Bar */}
-      {!isPaid && (
-        <div style={{
-          background: isExpired ? '#450a0a' : '#0f172a',
-          border: `1px solid ${isExpired ? '#dc2626' : '#0284c7'}`,
-          borderRadius: '6px',
-          padding: '8px 12px',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          marginBottom: '0.85rem',
-          fontSize: '13px',
-          fontWeight: 600,
-          color: isExpired ? '#fca5a5' : '#38bdf8'
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <span style={{
-              width: '8px',
-              height: '8px',
-              borderRadius: '50%',
-              background: isExpired ? '#ef4444' : '#38bdf8'
-            }} className={!isExpired ? 'animate-pulse' : ''} />
-            <span>{isExpired ? 'Hold Expired' : 'Hold Window:'}</span>
-          </div>
-          <div className="mono">
-            {isExpired ? '00:00 (Stock freed)' : `⏳ ${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')} left`}
-          </div>
-        </div>
-      )}
-
-      {/* Action Button */}
-      {res.status === 'PENDING' && !isExpired && (
-        <button 
-          disabled={loading}
-          onClick={() => onCheckout(res.reservationId)}
-          className="btn btn-success" 
-          style={{ width: '100%' }}
-        >
-          <CreditCard size={16} /> Pay & Confirm Order (${res.totalPrice})
-        </button>
-      )}
-
-      {isPaid && (
-        <div style={{ fontSize: '12px', color: '#34d399', display: 'flex', alignItems: 'center', gap: '4px' }}>
-          <CheckCircle2 size={14} /> Order completed. View ticket pass below.
-        </div>
-      )}
-
-      {isExpired && (
-        <div style={{ fontSize: '12px', color: '#f87171' }}>
-          ⚠️ Hold timed out. Tickets have been automatically returned to inventory.
-        </div>
-      )}
+      <button
+        disabled={expired || loading}
+        onClick={() => onCheckout(res.reservationId)}
+        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-gradient-to-r from-emerald-500 to-emerald-600 text-white hover:opacity-95 disabled:opacity-45 transition cursor-pointer"
+      >
+        <CreditCard size={14} /> Pay &amp; Confirm ({formatINR(res.totalPrice)})
+      </button>
     </div>
   );
 }

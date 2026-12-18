@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Dhaval-pathak/flash-sale-ticketing-system/internal/ops"
 	"github.com/Dhaval-pathak/flash-sale-ticketing-system/internal/ratelimit"
 	"github.com/Dhaval-pathak/flash-sale-ticketing-system/internal/store"
 	"github.com/Dhaval-pathak/flash-sale-ticketing-system/internal/worker"
@@ -26,25 +27,32 @@ type Metrics struct {
 	ExpirationSweeps     atomic.Int64
 }
 
-// Server bundles HTTP dependencies for the Flash-Sale API.
+// Server bundles HTTP dependencies for the StageDrop Flash-Sale API.
 type Server struct {
 	repo    store.TicketingRepository
 	limiter ratelimit.Limiter
 	engine  *worker.Engine
+	tracker *ops.Tracker
+	burst   *burstRunner
 	logger  *slog.Logger
 	metrics Metrics
 }
 
-// NewRouter constructs the configured Chi router with CORS, logging, and all endpoints.
-func NewRouter(repo store.TicketingRepository, limiter ratelimit.Limiter, engine *worker.Engine, logger *slog.Logger) http.Handler {
+// NewRouter constructs the configured Chi router with CORS, colorful logging, telemetry, and all endpoints.
+func NewRouter(repo store.TicketingRepository, limiter ratelimit.Limiter, engine *worker.Engine, tracker *ops.Tracker, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	if tracker == nil {
+		tracker = ops.NewTracker(ops.BrokerStats{ActiveBroker: "redis", TopicOrStream: "flashsale:events"})
 	}
 
 	s := &Server{
 		repo:    repo,
 		limiter: limiter,
 		engine:  engine,
+		tracker: tracker,
+		burst:   newBurstRunner(),
 		logger:  logger,
 	}
 
@@ -53,14 +61,17 @@ func NewRouter(repo store.TicketingRepository, limiter ratelimit.Limiter, engine
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
 	r.Use(corsMiddleware)
+	r.Use(s.telemetryMiddleware)
 
 	r.Get("/health", s.handleHealth)
 	r.Get("/metrics", s.handleMetrics)
 
 	r.Route("/api", func(r chi.Router) {
 		r.Get("/users", s.handleListUsers)
+		r.Get("/catalog", s.handleListCatalog)
 		r.Get("/events", s.handleListEvents)
 		r.Get("/events/{eventId}", s.handleGetEvent)
+		r.Get("/events/{eventId}/seats", s.handleGetEventSeats)
 
 		r.Get("/reservations", s.handleListReservations)
 		r.Get("/reservations/{id}", s.handleGetReservation)
@@ -73,10 +84,77 @@ func NewRouter(repo store.TicketingRepository, limiter ratelimit.Limiter, engine
 		r.Post("/worker/expire-now", s.handleExpireNow)
 		r.Post("/worker/relay-now", s.handleRelayNow)
 		r.Get("/outbox", s.handleListOutbox)
+
 		r.Post("/admin/reset", s.handleAdminReset)
+		r.Patch("/admin/pricing", s.handleUpdatePricing)
+		r.Post("/admin/pricing", s.handleUpdatePricing)
+		r.Post("/admin/burst-test", s.handleStartBurst)
+		r.Get("/admin/burst-test/status", s.handleBurstStatus)
+		r.Post("/admin/burst-test/stop", s.handleStopBurst)
+
+		r.Get("/ops/telemetry", s.handleGetTelemetry)
+		r.Get("/ops/stream", s.handleTelemetryStream)
 	})
 
 	return r
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (sr *statusRecorder) WriteHeader(code int) {
+	sr.status = code
+	sr.ResponseWriter.WriteHeader(code)
+}
+
+func (sr *statusRecorder) Flush() {
+	if fl, ok := sr.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (s *Server) telemetryMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodOptions {
+			next.ServeHTTP(w, r)
+			return
+		}
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		lat := time.Since(start)
+
+		path := r.URL.Path
+		if strings.HasPrefix(path, "/api/ops/") || strings.HasPrefix(path, "/api/admin/burst-test/status") {
+			return
+		}
+
+		errMsg := ""
+		if rec.status >= 400 {
+			errMsg = http.StatusText(rec.status)
+		}
+		s.tracker.Record(r.Method, path, rec.status, lat, r.URL.Query().Get("userId"), errMsg, "http")
+
+		// Emit colorful CLI logs for mutations, errors, and non-polling traffic.
+		isPoll := r.Method == http.MethodGet && (path == "/health" || path == "/api/events" || path == "/api/catalog" || path == "/api/reservations" || path == "/api/orders" || path == "/api/users")
+		if !isPoll || rec.status >= 400 {
+			lvl := slog.LevelInfo
+			if rec.status >= 500 {
+				lvl = slog.LevelError
+			} else if rec.status >= 400 {
+				lvl = slog.LevelWarn
+			}
+			s.logger.Log(r.Context(), lvl, "http request",
+				"method", r.Method,
+				"path", path,
+				"status", rec.status,
+				"latency_ms", fmt.Sprintf("%.2f", float64(lat.Microseconds())/1000.0),
+				"req_id", middleware.GetReqID(r.Context()),
+			)
+		}
+	})
 }
 
 func corsMiddleware(next http.Handler) http.Handler {

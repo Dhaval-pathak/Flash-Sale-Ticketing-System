@@ -7,11 +7,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Dhaval-pathak/flash-sale-ticketing-system/internal/config"
 	"github.com/Dhaval-pathak/flash-sale-ticketing-system/internal/httpapi"
+	"github.com/Dhaval-pathak/flash-sale-ticketing-system/internal/logger"
+	"github.com/Dhaval-pathak/flash-sale-ticketing-system/internal/ops"
 	"github.com/Dhaval-pathak/flash-sale-ticketing-system/internal/ratelimit"
 	"github.com/Dhaval-pathak/flash-sale-ticketing-system/internal/store"
 	"github.com/Dhaval-pathak/flash-sale-ticketing-system/internal/worker"
@@ -19,56 +22,83 @@ import (
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	cfg := config.Load()
+	log := logger.New(cfg.LogFormat, os.Stdout)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	dbStore, err := connectWithRetry(ctx, cfg.DatabaseURL, logger)
+	dbStore, err := connectWithRetry(ctx, cfg.DatabaseURL, log)
 	if err != nil {
-		logger.Error("failed connecting to postgres", "error", err)
+		log.Error("failed connecting to postgres", "error", err)
 		os.Exit(1)
 	}
 	defer dbStore.Close()
 
 	if err := dbStore.EnsureSchemaAndSeed(ctx); err != nil {
-		logger.Error("failed initializing schema and seed data", "error", err)
+		log.Error("failed initializing schema and seed data", "error", err)
 		os.Exit(1)
 	}
 
-	rdb := connectRedis(ctx, cfg.RedisURL, logger)
+	rdb := connectRedis(ctx, cfg.RedisURL, log)
 	if rdb != nil {
 		defer func() { _ = rdb.Close() }()
 	}
 
 	limiter := ratelimit.NewRedisLimiter(rdb, cfg.RateLimitMax, cfg.RateLimitWindow)
 
-	var pub worker.EventPublisher = worker.NewLogPublisher(logger)
-	if rdb != nil {
-		pub = worker.NewRedisStreamPublisher(rdb, cfg.RedisStreamKey)
+	var pub worker.EventPublisher = worker.NewLogPublisher(log)
+	brokerStats := ops.BrokerStats{ActiveBroker: "log", TopicOrStream: "stdout"}
+
+	if (cfg.EventBroker == "kafka" || cfg.EventBroker == "auto") && len(cfg.KafkaBrokers) > 0 {
+		if kPub, kErr := worker.NewKafkaPublisher(ctx, cfg.KafkaBrokers, cfg.KafkaTopic); kErr == nil {
+			defer kPub.Close()
+			pub = kPub
+			brokerStats = ops.BrokerStats{
+				ActiveBroker:   "kafka",
+				BrokersAddress: strings.Join(cfg.KafkaBrokers, ","),
+				TopicOrStream:  cfg.KafkaTopic,
+			}
+		} else {
+			log.Warn("kafka unavailable, falling back to redis", "error", kErr)
+		}
 	}
+	if brokerStats.ActiveBroker == "log" && rdb != nil {
+		pub = worker.NewRedisStreamPublisher(rdb, cfg.RedisStreamKey)
+		brokerStats = ops.BrokerStats{
+			ActiveBroker:   "redis",
+			BrokersAddress: cfg.RedisURL,
+			TopicOrStream:  cfg.RedisStreamKey,
+		}
+	}
+
+	tracker := ops.NewTracker(brokerStats)
 	relayEngine := worker.NewEngine(dbStore, pub, worker.Options{
 		PoolSize:    cfg.WorkerPoolSize,
 		BatchSize:   cfg.OutboxBatchSize,
 		MaxAttempts: cfg.OutboxMaxAttempts,
 		BaseBackoff: cfg.OutboxBaseBackoff,
-		Logger:      logger,
+		Logger:      log,
 	})
 
-	router := httpapi.NewRouter(dbStore, limiter, relayEngine, logger)
+	router := httpapi.NewRouter(dbStore, limiter, relayEngine, tracker, log)
+	listenAddr := cfg.BindHost + ":" + cfg.APIPort
 	srv := &http.Server{
-		Addr:              ":" + cfg.APIPort,
+		Addr:              listenAddr,
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      15 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("flash-sale Go API listening", "port", cfg.APIPort)
+		log.Info("StageDrop Go API listening",
+			"addr", listenAddr,
+			"broker", brokerStats.ActiveBroker,
+			"log_format", cfg.LogFormat,
+		)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -76,20 +106,20 @@ func main() {
 
 	select {
 	case err := <-errCh:
-		logger.Error("HTTP server error", "error", err)
+		log.Error("HTTP server error", "error", err)
 		os.Exit(1)
 	case <-ctx.Done():
-		logger.Info("shutting down HTTP server gracefully")
+		log.Info("shutting down HTTP server gracefully")
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		logger.Error("graceful shutdown failed", "error", err)
+		log.Error("graceful shutdown failed", "error", err)
 	}
 }
 
-func connectWithRetry(ctx context.Context, dbURL string, logger *slog.Logger) (*store.Store, error) {
+func connectWithRetry(ctx context.Context, dbURL string, log *slog.Logger) (*store.Store, error) {
 	var lastErr error
 	for attempt := 1; attempt <= 10; attempt++ {
 		s, err := store.New(ctx, dbURL)
@@ -97,7 +127,7 @@ func connectWithRetry(ctx context.Context, dbURL string, logger *slog.Logger) (*
 			return s, nil
 		}
 		lastErr = err
-		logger.Warn("waiting for postgres", "attempt", attempt, "error", err)
+		log.Warn("waiting for postgres", "attempt", attempt, "error", err)
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -107,17 +137,17 @@ func connectWithRetry(ctx context.Context, dbURL string, logger *slog.Logger) (*
 	return nil, lastErr
 }
 
-func connectRedis(ctx context.Context, redisURL string, logger *slog.Logger) *redis.Client {
+func connectRedis(ctx context.Context, redisURL string, log *slog.Logger) *redis.Client {
 	opts, err := redis.ParseURL(redisURL)
 	if err != nil {
-		logger.Warn("invalid redis URL; using in-memory rate limit fallback", "error", err)
+		log.Warn("invalid redis URL; using in-memory rate limit fallback", "error", err)
 		return nil
 	}
 	rdb := redis.NewClient(opts)
 	pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if err := rdb.Ping(pingCtx).Err(); err != nil {
-		logger.Warn("redis unreachable at startup; using fallback", "error", err)
+		log.Warn("redis unreachable at startup; using fallback", "error", err)
 	}
 	return rdb
 }

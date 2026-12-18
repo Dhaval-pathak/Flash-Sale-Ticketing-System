@@ -1,12 +1,16 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/Dhaval-pathak/flash-sale-ticketing-system/internal/domain"
+	"github.com/Dhaval-pathak/flash-sale-ticketing-system/internal/ops"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -31,6 +35,16 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, users)
 }
 
+func (s *Server) handleListCatalog(w http.ResponseWriter, r *http.Request) {
+	summaries, err := s.repo.ListEventSummaries(r.Context())
+	if err != nil {
+		s.logger.Error("failed listing event catalog", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to fetch catalog")
+		return
+	}
+	writeJSON(w, http.StatusOK, summaries)
+}
+
 func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	events, err := s.repo.ListEvents(r.Context())
 	if err != nil {
@@ -49,6 +63,17 @@ func (s *Server) handleGetEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, tiers)
+}
+
+func (s *Server) handleGetEventSeats(w http.ResponseWriter, r *http.Request) {
+	eventID := chi.URLParam(r, "eventId")
+	showtimeID := r.URL.Query().Get("showtimeId")
+	resp, err := s.repo.GetEventSeats(r.Context(), eventID, showtimeID)
+	if err != nil {
+		s.handleDomainError(w, err, "failed to fetch event seat map")
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleListReservations(w http.ResponseWriter, r *http.Request) {
@@ -98,7 +123,7 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		if errors.Is(err, domain.ErrConflict) {
+		if errors.Is(err, domain.ErrConflict) || errors.Is(err, domain.ErrSeatUnavailable) {
 			s.metrics.ReservationsConflict.Add(1)
 		}
 		s.handleDomainError(w, err, "Failed to complete ticket reservation")
@@ -212,8 +237,99 @@ func (s *Server) handleAdminReset(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
-		"message": "Database reset to clean initial state. All holds and orders cleared, inventory restored to full capacity.",
+		"message": "Database reset to clean initial state. All holds, seats, and orders restored.",
 	})
+}
+
+func (s *Server) handleUpdatePricing(w http.ResponseWriter, r *http.Request) {
+	var req domain.PricingUpdateRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	tier, err := s.repo.UpdatePricing(r.Context(), req)
+	if err != nil {
+		s.handleDomainError(w, err, "Failed to update dynamic pricing")
+		return
+	}
+	writeJSON(w, http.StatusOK, tier)
+}
+
+func (s *Server) handleStartBurst(w http.ResponseWriter, r *http.Request) {
+	var req BurstRequest
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON payload")
+			return
+		}
+	}
+	status, err := s.burst.Start(s, req)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "status": status})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, status)
+}
+
+func (s *Server) handleBurstStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.burst.Status())
+}
+
+func (s *Server) handleStopBurst(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.burst.Stop())
+}
+
+func (s *Server) handleGetTelemetry(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.collectTelemetry(r.Context()))
+}
+
+func (s *Server) handleTelemetryStream(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+
+	send := func() {
+		snap := s.collectTelemetry(r.Context())
+		data, err := json.Marshal(snap)
+		if err != nil {
+			return
+		}
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
+		flusher.Flush()
+	}
+
+	send()
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+			send()
+		}
+	}
+}
+
+func (s *Server) collectTelemetry(ctx context.Context) ops.TelemetrySnapshot {
+	var poolStats ops.PoolStats
+	if st := s.repo.PoolStat(); st != nil {
+		poolStats = ops.PoolStats{
+			TotalConns:    st.TotalConns(),
+			AcquiredConns: st.AcquiredConns(),
+			IdleConns:     st.IdleConns(),
+			MaxConns:      st.MaxConns(),
+		}
+	}
+	pending, published, dlq, _ := s.repo.OutboxCounts(ctx)
+	return s.tracker.Snapshot(poolStats, pending, published, dlq)
 }
 
 func (s *Server) handleDomainError(w http.ResponseWriter, err error, fallbackMsg string) {
@@ -226,7 +342,7 @@ func (s *Server) handleDomainError(w http.ResponseWriter, err error, fallbackMsg
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, domain.ErrReservationExpired):
 		writeError(w, http.StatusGone, "Reservation has expired. Tickets have been released back to stock.")
-	case errors.Is(err, domain.ErrConflict), errors.Is(err, domain.ErrInsufficientStock):
+	case errors.Is(err, domain.ErrConflict), errors.Is(err, domain.ErrInsufficientStock), errors.Is(err, domain.ErrSeatUnavailable):
 		writeError(w, http.StatusConflict, err.Error())
 	default:
 		s.logger.Error("internal handler error", "error", err)

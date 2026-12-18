@@ -142,3 +142,8 @@ dist
 architecture.md
 
 ui/__pycache__/*
+
+# Compiled Go binaries
+bin/
+*.exe
+

@@ -13,7 +13,13 @@ import (
 type Config struct {
 	DatabaseURL       string
 	RedisURL          string
+	BindHost          string
 	APIPort           string
+	LogFormat         string
+	EventBroker       string
+	KafkaBrokers      []string
+	KafkaTopic        string
+	KafkaGroupID      string
 	RateLimitMax      int
 	RateLimitWindow   time.Duration
 	WorkerPollEvery   time.Duration
@@ -39,10 +45,26 @@ func Load() Config {
 		dbURL = fmt.Sprintf("postgresql://%s:%s@%s:%s/%s?sslmode=disable", user, pass, host, port, name)
 	}
 
+	rawBrokers := strings.TrimSpace(os.Getenv("KAFKA_BROKERS"))
+	var kafkaBrokers []string
+	if rawBrokers != "" {
+		for _, b := range strings.Split(rawBrokers, ",") {
+			if trimmed := strings.TrimSpace(b); trimmed != "" {
+				kafkaBrokers = append(kafkaBrokers, trimmed)
+			}
+		}
+	}
+
 	return Config{
 		DatabaseURL:       dbURL,
 		RedisURL:          envOr("REDIS_URL", "redis://localhost:6379"),
+		BindHost:          envOr("BIND_HOST", "127.0.0.1"),
 		APIPort:           envOr("API_PORT", "3000"),
+		LogFormat:         envOr("LOG_FORMAT", "pretty"),
+		EventBroker:       strings.ToLower(envOr("EVENT_BROKER", "auto")),
+		KafkaBrokers:      kafkaBrokers,
+		KafkaTopic:        envOr("KAFKA_TOPIC", "flashsale.events"),
+		KafkaGroupID:      envOr("KAFKA_GROUP_ID", "flashsale-telemetry"),
 		RateLimitMax:      envInt("RATE_LIMIT_MAX", 60),
 		RateLimitWindow:   time.Duration(envInt("RATE_LIMIT_WINDOW_SEC", 10)) * time.Second,
 		WorkerPollEvery:   time.Duration(envInt("EXPIRATION_POLL_SEC", 10)) * time.Second,
@@ -55,7 +77,6 @@ func Load() Config {
 	}
 }
 
-// loadDotEnv parses KEY=VALUE pairs from path without overwriting existing process environment variables.
 func loadDotEnv(path string) {
 	f, err := os.Open(path)
 	if err != nil {

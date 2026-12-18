@@ -1,6 +1,11 @@
-# Flash-Sale Ticketing System (Go + PostgreSQL + Redis + Docker)
+# StageDrop — High-Concurrency Go Flash-Sale Ticketing Engine
 
-A high-concurrency flash-sale ticketing platform engineered in **Go (Golang)**, **PostgreSQL**, **Redis**, and **React (Vite)** to guarantee **zero overselling**, **idempotent checkout**, **distributed sliding-window rate limiting**, and **atomic Transactional Outbox event delivery** under burst traffic.
+[![Repository](https://img.shields.io/badge/GitHub-Dhaval--pathak%2Fstagedrop-181717?style=flat&logo=github)](https://github.com/Dhaval-pathak/stagedrop)
+[![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat&logo=go&logoColor=white)](https://go.dev/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Row%20Locks-4169E1?style=flat&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![Redis](https://img.shields.io/badge/Redis-Rate%20Limiter-DC382D?style=flat&logo=redis&logoColor=white)](https://redis.io/)
+
+**StageDrop** (`github.com/Dhaval-pathak/stagedrop`) is a high-concurrency flash-sale ticketing platform engineered in **Go (Golang)**, **PostgreSQL**, **Redis / Kafka (Redpanda)**, and **React (Vite + Tailwind + TanStack Query)** to guarantee **zero overselling**, **interactive multi-showtime seat maps**, **dynamic surge pricing**, **idempotent checkout**, and **atomic Transactional Outbox delivery** under burst traffic.
 
 ---
 
@@ -97,7 +102,7 @@ erDiagram
         boolean is_blocked
     }
     EVENTS {
-        varchar id PK "evt_demo_concert"
+        varchar id PK "evt_diljit_blr"
         varchar slug UK
         varchar title
         timestamptz sale_starts_at
