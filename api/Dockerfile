@@ -1,16 +1,18 @@
-FROM node:20-alpine
+FROM golang:1.24-alpine AS builder
 
-# Install OpenSSL for Prisma engine on Alpine
-RUN apk add --no-cache openssl
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
 
-WORKDIR /usr/src/app
+COPY cmd ./cmd
+COPY internal ./internal
 
-COPY package.json package-lock.json* ./
-RUN npm install
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api
 
-COPY . .
-RUN npx prisma generate
+FROM alpine:3.20
+RUN apk add --no-cache ca-certificates tzdata
+WORKDIR /app
+COPY --from=builder /out/api /usr/local/bin/api
 
 EXPOSE 3000
-
-CMD ["sh", "-c", "npx prisma db push && node prisma/seed.js && npm start"]
+CMD ["api"]
