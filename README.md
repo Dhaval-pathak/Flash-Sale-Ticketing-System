@@ -1,45 +1,212 @@
-# Flash-Sale Ticketing System (Go + PostgreSQL + Redis)
+# Flash-Sale Ticketing System (Go + PostgreSQL + Redis + Docker)
 
-A high-concurrency flash-sale ticketing engine engineered in **Go (Golang)**, **PostgreSQL**, **Redis**, and **React (Vite)** to guarantee **zero overselling**, **idempotent checkout**, **distributed sliding-window rate limiting**, and **atomic Transactional Outbox event delivery** under burst traffic.
-
----
-
-## Core Engineering Highlights
-
-- **Zero Overselling Under Contention:** `POST /api/reserve` wraps inventory checks and hold creation in an ACID PostgreSQL transaction with row-level pessimistic locking (`SELECT ... FOR UPDATE`) plus an optimistic `version` check (`UPDATE ... WHERE version = $version AND remaining_capacity >= $qty`).
-- **Transactional Outbox + Concurrent Go Relay:** Every reservation, confirmed order, and expired hold writes an `outbox_events` record in the **same PostgreSQL transaction**. The background Go worker claims batches via `SELECT ... FOR UPDATE SKIP LOCKED` and fans out delivery across a **bounded goroutine worker pool** (`channels`, `sync.WaitGroup`, `context.Context` graceful shutdown) to **Redis Streams** (`XADD flashsale:events`), with exponential backoff retries and a `DEAD_LETTER` state after `max_attempts`.
-- **Redis Sliding-Window Rate Limiter:** Atomic Redis Lua script (`ZREMRANGEBYSCORE` + `ZCARD` + `ZADD` + `PEXPIRE`) protects `POST /api/reserve` from burst abuse (`HTTP 429` + `Retry-After`), with an automatic mutex-guarded in-memory fallback if Redis is unreachable.
-- **Idempotency & Hold Expiration:** Supports `Idempotency-Key` (body or header) on reservations and checkouts (`HTTP 200` replay), enforces 5-minute reservation TTLs (`HTTP 410 Gone` after expiry), and sweeps timed-out holds every 10 seconds to restore stock atomically.
-- **Observability:** Exposes Prometheus-compatible counters at `GET /metrics` (`flashsale_reservations_total`, `flashsale_reservations_conflict_total`, `flashsale_checkouts_total`, `flashsale_rate_limited_total`, `flashsale_expiration_sweeps_total`) and outbox inspection at `GET /api/outbox`.
+A high-concurrency flash-sale ticketing platform engineered in **Go (Golang)**, **PostgreSQL**, **Redis**, and **React (Vite)** to guarantee **zero overselling**, **idempotent checkout**, **distributed sliding-window rate limiting**, and **atomic Transactional Outbox event delivery** under burst traffic.
 
 ---
 
-## Architecture
+## Visual System Architecture (Backend + Redis + Worker)
 
 ```mermaid
 flowchart LR
-    U[Buyer / Load Test] --> UI[React 18 + Vite UI :8501]
-    UI --> API[Go API :3000 - Chi]
-    API --> RL[Redis Lua Sliding-Window Limiter]
-    API --> PG[(PostgreSQL 15)]
-    PG --> OUTBOX[(outbox_events)]
-    WORKER[Go Worker Pool - SKIP LOCKED] --> PG
-    WORKER -->|Bounded Goroutines + Backoff| STREAM[(Redis Streams: flashsale:events)]
+    classDef ui fill:#f59e0b,stroke:#b45309,color:#0f172a,font-weight:bold
+    classDef api fill:#0284c7,stroke:#0369a1,color:#ffffff,font-weight:bold
+    classDef redis fill:#e11d48,stroke:#9f1239,color:#ffffff,font-weight:bold
+    classDef pg fill:#4f46e5,stroke:#3730a3,color:#ffffff,font-weight:bold
+    classDef worker fill:#059669,stroke:#065f46,color:#ffffff,font-weight:bold
+
+    BUYER["👤 Buyer / Load Test (100+ Goroutines)"] --> FE["⚡ React 18 + Vite UI (:8501)"]:::ui
+    FE -->|"REST + Idempotency-Key"| API["🐹 Go API (:3000) · Chi Router"]:::api
+
+    API -->|"1. Lua Sliding-Window Check (429 Guard)"| RL["🟥 Redis (:6379) Rate Limiter"]:::redis
+    API -->|"2. ACID TX: SELECT FOR UPDATE + version"| PG[("🐘 PostgreSQL (:5432 / :5433)")]:::pg
+    PG -->|"3. Same TX Write"| OUTBOX[("📬 outbox_events (PENDING)")]:::pg
+
+    WORKER["⚙️ Go Worker Pool (8 Goroutines · SKIP LOCKED)"]:::worker -->|"4. Claim Batch + Exponential Backoff"| OUTBOX
+    WORKER -->|"5. Expire 5m Holds & Restore Stock"| PG
+    WORKER -->|"6. XADD Stream (or LPUSH+PUBLISH fallback)"| STREAM["🟥 Redis Streams: flashsale:events"]:::redis
 ```
 
-### Repository Layout
+---
+
+## 1. Backend Design (Go Services)
+
+The backend is structured as a single Go module (`go.mod`) powering two stateless binaries (`cmd/api` and `cmd/worker`) sharing domain models, SQL repositories, and concurrency primitives under `internal/`:
+
+| Layer | Package | Responsibility |
+| :--- | :--- | :--- |
+| **HTTP Server & Observability** | `cmd/api`, `internal/httpapi` | Chi v5 router with CORS, `RequestID`, `Recoverer`, atomic Prometheus counters (`GET /metrics`), and 10s graceful `SIGTERM` shutdown. |
+| **Distributed Rate Limiter** | `internal/ratelimit` | Atomic Redis Lua script (`ZREMRANGEBYSCORE` + `ZCARD` + `ZADD` + `PEXPIRE`) capping `POST /api/reserve` (`HTTP 429` + `Retry-After`), with a `sync.Mutex` in-memory fallback if Redis is down. |
+| **ACID Transactional Store** | `internal/store` | `pgxpool` (max 25 conns). Serializes startup DDL across services via `pg_advisory_xact_lock(74829103)`, prevents overselling with `SELECT ... FOR UPDATE` + optimistic `version` check, and calculates prices in integer cents. |
+| **Outbox & Expiration Worker** | `cmd/worker`, `internal/worker` | Polls `outbox_events` every 1s via `SELECT ... FOR UPDATE SKIP LOCKED`, dispatches across a **bounded 8-goroutine channel pool** (`sync.WaitGroup`, `context.Context`), retries with exponential backoff up to `DEAD_LETTER`, and sweeps expired holds every 10s. |
+
+### Reserve → Outbox → Checkout → Expiration Lifecycle
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Buyer / UI (:8501)
+    participant A as Go API (:3000)
+    participant R as Redis (:6379)
+    participant P as PostgreSQL (ACID)
+    participant W as Go Worker Pool
+
+    C->>A: POST /api/reserve {userId, eventId, ticketType, quantity, idempotencyKey}
+    A->>R: Lua Sliding-Window Check
+    alt Rate Limit Exceeded
+        R-->>A: Reject (0 remaining)
+        A-->>C: HTTP 429 Too Many Requests
+    else Allowed
+        A->>P: BEGIN TX + SELECT ... FOR UPDATE (ticket_inventory)
+        alt remaining_capacity < quantity
+            P-->>A: Insufficient stock
+            A-->>C: HTTP 409 Conflict (0 oversells)
+        else Stock Available
+            A->>P: UPDATE stock & version + INSERT reservation (PENDING) + INSERT outbox_events
+            P-->>A: COMMIT TX
+            A-->>C: HTTP 201 Created (5-minute hold)
+        end
+    end
+
+    par Async Outbox Relay (every 1s)
+        W->>P: Claim batch (FOR UPDATE SKIP LOCKED)
+        W->>R: XADD flashsale:events (or LPUSH+PUBLISH)
+        W->>P: Mark PUBLISHED (or backoff -> DEAD_LETTER)
+    and Checkout or Expiration
+        C->>A: POST /api/checkout/{reservationId}
+        A-->>C: HTTP 201 PAID (or 200 Replay / 410 Gone if expired)
+    end
+```
+
+---
+
+## 2. Database Design (PostgreSQL Schema & Locking)
+
+```mermaid
+erDiagram
+    USERS ||--o{ RESERVATIONS : places
+    USERS ||--o{ ORDERS : owns
+    EVENTS ||--|{ TICKET_INVENTORY : offers
+    EVENTS ||--o{ RESERVATIONS : receives
+    EVENTS ||--o{ ORDERS : confirms
+    RESERVATIONS ||--o| ORDERS : converts_to
+
+    USERS {
+        varchar id PK "usr_alice, usr_bob, usr_charlie"
+        varchar email UK
+        varchar name
+        boolean is_blocked
+    }
+    EVENTS {
+        varchar id PK "evt_demo_concert"
+        varchar slug UK
+        varchar title
+        timestamptz sale_starts_at
+        timestamptz sale_ends_at
+        varchar status
+    }
+    TICKET_INVENTORY {
+        varchar id PK
+        varchar event_id FK
+        varchar ticket_type "VIP ($99.99), GENERAL ($29.99)"
+        int total_capacity
+        int remaining_capacity
+        numeric price
+        int version "Optimistic concurrency counter"
+    }
+    RESERVATIONS {
+        varchar id PK "res_*"
+        varchar user_id FK
+        varchar event_id FK
+        varchar ticket_type
+        int quantity
+        varchar status "PENDING | PAID | EXPIRED"
+        timestamptz expires_at "Indexed with status"
+        varchar idempotency_key UK
+    }
+    ORDERS {
+        varchar id PK "ord_*"
+        varchar reservation_id UK,FK
+        varchar user_id FK
+        varchar event_id FK
+        numeric amount
+        varchar status "PAID"
+    }
+    OUTBOX_EVENTS {
+        varchar id PK "evt_*"
+        varchar aggregate_type "reservation | order"
+        varchar aggregate_id
+        varchar event_type
+        jsonb payload
+        varchar status "PENDING | PUBLISHED | DEAD_LETTER"
+        int attempts
+        int max_attempts
+        timestamptz next_retry_at "Indexed with status"
+    }
+```
+
+### Key Schema Invariants
+- **Row-Level Isolation (`FOR UPDATE`) + Optimistic Guard:** Locking `ticket_inventory` on `(event_id, ticket_type)` serializes contention for one tier without blocking other tiers or events, while `WHERE version = $version AND remaining_capacity >= $qty` guarantees stock never goes negative.
+- **Deterministic UI Ordering (`event_inventory_view`):** SQL view joins `events` and `ticket_inventory` ordered by `price DESC` so `VIP` always stays above `GENERAL` regardless of heap row updates.
+- **Non-Blocking Workers (`SKIP LOCKED`):** Both `idx_reservations_status_expires` and `idx_outbox_relay` support `FOR UPDATE SKIP LOCKED`, allowing multiple `worker` replicas to scale horizontally without double-processing.
+
+---
+
+## 3. Docker & Multi-Stage Build Design
+
+```mermaid
+flowchart TB
+    classDef host fill:#1e293b,stroke:#64748b,color:#f8fafc
+    classDef fe fill:#f59e0b,stroke:#b45309,color:#0f172a,font-weight:bold
+    classDef go fill:#0284c7,stroke:#0369a1,color:#ffffff,font-weight:bold
+    classDef wrk fill:#059669,stroke:#065f46,color:#ffffff,font-weight:bold
+    classDef db fill:#4f46e5,stroke:#3730a3,color:#ffffff,font-weight:bold
+    classDef cache fill:#e11d48,stroke:#9f1239,color:#ffffff,font-weight:bold
+
+    subgraph HOST["💻 Host Machine Ports"]
+        H1["localhost:8501"]:::host
+        H2["localhost:3000"]:::host
+        H3["localhost:5433"]:::host
+        H4["localhost:6379"]:::host
+    end
+
+    subgraph NET["🐳 Docker Compose Bridge Network"]
+        UI["ui (node:20-alpine) :8501"]:::fe
+        API["api (golang:1.24 → alpine:3.20) :3000"]:::go
+        WRK["worker (golang:1.24 → alpine:3.20)"]:::wrk
+        PG[("postgres (postgres:15-alpine) :5432\nvolume: pgdata + db/init.sql")]:::db
+        RD[("redis (redis:6-alpine) :6379\nvolume: redisdata")]:::cache
+
+        UI --> API
+        API -->|"depends_on: service_healthy"| PG
+        API -->|"depends_on: service_healthy"| RD
+        WRK -->|"depends_on: service_healthy"| PG
+        WRK -->|"depends_on: service_healthy"| RD
+    end
+
+    H1 --> UI
+    H2 --> API
+    H3 --> PG
+    H4 --> RD
+```
+
+- **Multi-stage Go Dockerfiles ([api/Dockerfile](api/Dockerfile), [worker/Dockerfile](worker/Dockerfile)):** Compile static binaries (`CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w"`) in `golang:1.24-alpine` and copy only the compiled binary + `ca-certificates` + `tzdata` into `alpine:3.20` (~15 MB final runtime image).
+- **Health-gated startup:** `api` and `worker` wait for `pg_isready` (`postgres`) and `redis-cli ping` (`redis`) before booting.
+
+---
+
+## Repository Layout
 
 ```text
 ├── cmd/
 │   ├── api/main.go               # Go HTTP server + graceful SIGTERM shutdown
 │   └── worker/main.go            # Go expiration sweeper + outbox relay worker
 ├── internal/
-│   ├── config/                   # Environment configuration
+│   ├── config/                   # .env + environment configuration loader
 │   ├── domain/                   # Domain models, DTOs, sentinel errors
-│   ├── httpapi/                  # Chi router, CORS, /metrics, REST handlers + -race tests
-│   ├── ratelimit/                # Redis Lua sliding-window limiter + mutex fallback + -race tests
-│   ├── store/                    # pgxpool, schema/seed sync, ACID reservation/checkout/outbox SQL
-│   └── worker/                   # Bounded goroutine pool, exponential backoff, DLQ + -race tests
+│   ├── httpapi/                  # Chi router, CORS, /metrics, REST handlers + tests
+│   ├── ratelimit/                # Redis Lua sliding-window limiter + mutex fallback + tests
+│   ├── store/                    # pgxpool, advisory-locked schema sync, ACID TXs & outbox
+│   └── worker/                   # Bounded goroutine pool, exponential backoff, DLQ + tests
 ├── scripts/loadtest.go           # Concurrent Go load generator verifying zero oversell
 ├── db/init.sql                   # PostgreSQL schema, outbox indexes, view, demo seed
 ├── ui/                           # React 18 + Vite SPA
@@ -71,43 +238,67 @@ flowchart LR
 
 ---
 
-## Running Locally
+## How to Start Locally
 
-### Option 1: Using Local PostgreSQL (5432) & Local Redis (6379)
-
-Copy `.env.example` to `.env`, set your local `POSTGRES_PASSWORD`, and start each service in separate terminals (`internal/config` loads `.env` automatically and `EnsureSchemaAndSeed` initializes the schema + seed data under a PostgreSQL advisory lock):
-
-```powershell
-# Terminal 1 — Go HTTP API (:3000)
-go run ./cmd/api
-
-# Terminal 2 — Go Outbox Relay & Expiration Worker
-go run ./cmd/worker
-
-# Terminal 3 — React UI (:8501)
-cd ui; npm run dev
-```
-
-### Option 2: Full Stack with Docker Compose
+### Option 1: Start Full Stack with Docker Compose
 
 ```powershell
 cp .env.example .env
+# Start all 5 containers (Postgres :5433, Redis :6379, Go API :3000, Go Worker, React UI :8501)
 docker compose up -d --build
+
+# Useful Docker commands
+docker compose ps
+docker compose logs -f api worker
+docker compose down        # stop containers (keep volumes)
+docker compose down -v     # stop and wipe DB/Redis volumes for a clean schema reset
 ```
 
 - **React UI:** `http://localhost:8501`
-- **Go API:** `http://localhost:3000/health`
+- **Go API Health:** `http://localhost:3000/health`
 - **Metrics:** `http://localhost:3000/metrics`
+- **Outbox Queue:** `http://localhost:3000/api/outbox`
 
-### Run Go Tests & UI Build
+---
+
+### Option 2: Start in Separate Terminals (Local PostgreSQL `5432` + Local Redis `6379`)
+
+1. Ensure your local PostgreSQL (`5432`, database `ticketing`) and Redis (`6379`) are running, and copy `.env.example` to `.env` with your local `POSTGRES_PASSWORD`.
+   *(If `go` is not recognized in an already-open PowerShell tab, reload your `PATH` once:)*
+   ```powershell
+   $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
+   ```
+
+2. Open **3 separate terminals** inside the repo root:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\test_all.ps1
+# Terminal 1 — Go HTTP API (http://localhost:3000)
+go run ./cmd/api
 ```
 
-### Concurrent Contention Benchmark (Observed Results)
+```powershell
+# Terminal 2 — Go Outbox Relay & Hold Expiration Worker
+go run ./cmd/worker
+```
 
-With the Go API + Worker running against local PostgreSQL 16 and Redis, firing 100 concurrent goroutines for 10 VIP tickets (`go run ./scripts/loadtest.go -url http://127.0.0.1:3000 -c 100 -tier VIP`):
+```powershell
+# Terminal 3 — React UI (http://localhost:8501)
+cd ui; npm run dev
+```
+
+---
+
+### Run Tests & Concurrent Load Benchmark
+
+```powershell
+# Run Go unit & concurrency tests + React UI build
+powershell -ExecutionPolicy Bypass -File .\test_all.ps1
+
+# Fire 100 concurrent goroutines against the running API
+go run ./scripts/loadtest.go -url http://127.0.0.1:3000 -c 100 -tier VIP
+```
+
+#### Observed Benchmark Results (Local PostgreSQL 16 + Redis)
 
 ```text
 Flash-Sale Concurrency Benchmark (VIP tier, 100 goroutines)
