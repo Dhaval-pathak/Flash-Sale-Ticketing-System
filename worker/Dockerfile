@@ -1,9 +1,17 @@
-FROM node:20-alpine
-WORKDIR /usr/src/app/worker
-COPY worker/package.json worker/package-lock.json* ./
-RUN npm install
-COPY worker ./
-COPY api/src /usr/src/app/api/src
-ENV NODE_PATH=/usr/src/app/worker/node_modules
-RUN ln -s /usr/src/app/worker/node_modules /usr/src/app/node_modules
-CMD ["npm", "start"]
+FROM golang:1.26-alpine AS builder
+
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY cmd ./cmd
+COPY internal ./internal
+
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/worker ./cmd/worker
+
+FROM alpine:3.20
+RUN apk add --no-cache ca-certificates tzdata
+WORKDIR /app
+COPY --from=builder /out/worker /usr/local/bin/worker
+
+CMD ["worker"]
