@@ -17,6 +17,16 @@ export default function TelemetryView({ apiBase, showToast }) {
     }
   });
 
+  const outboxQuery = useQuery({
+    queryKey: ['outboxFeed'],
+    queryFn: async () => {
+      const res = await fetch(`${apiBase}/api/ops/outbox?limit=6`);
+      if (!res.ok) return [];
+      return res.json();
+    },
+    refetchInterval: 4000
+  });
+
   useEffect(() => {
     let es;
     try {
@@ -140,15 +150,15 @@ export default function TelemetryView({ apiBase, showToast }) {
             <span className="font-mono text-[var(--text-muted)]">{snap.totalRequests} total</span>
           </div>
           <div className="h-3 rounded-full overflow-hidden bg-[var(--bg-elevated)] flex">
-            <div style={{ width: `${pct2xx}%` }} className="bg-emerald-500 transition-all" title={`2xx: ${snap.success2xx}`} />
+            <div style={{ width: `${pct2xx}%` }} className="bg-sky-500 transition-all" title={`2xx: ${snap.success2xx}`} />
             <div style={{ width: `${pct409}%` }} className="bg-amber-500 transition-all" title={`409: ${snap.conflict409}`} />
-            <div style={{ width: `${pct429}%` }} className="bg-violet-500 transition-all" title={`429: ${snap.rateLimit429}`} />
+            <div style={{ width: `${pct429}%` }} className="bg-orange-500 transition-all" title={`429: ${snap.rateLimit429}`} />
             <div style={{ width: `${pct5xx}%` }} className="bg-rose-500 transition-all" title={`5xx: ${snap.error5xx}`} />
           </div>
           <div className="flex flex-wrap gap-4 text-[11px] text-[var(--text-secondary)]">
-            <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-emerald-500" /> 2xx ({pct2xx.toFixed(0)}%)</span>
+            <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-sky-500" /> 2xx ({pct2xx.toFixed(0)}%)</span>
             <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-amber-500" /> 409 ({pct409.toFixed(0)}%)</span>
-            <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-violet-500" /> 429 ({pct429.toFixed(0)}%)</span>
+            <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-orange-500" /> 429 ({pct429.toFixed(0)}%)</span>
             <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-rose-500" /> 5xx ({pct5xx.toFixed(0)}%)</span>
           </div>
         </div>
@@ -182,6 +192,33 @@ export default function TelemetryView({ apiBase, showToast }) {
               <div className="text-[11px] text-[var(--text-muted)]">DEAD LETTER</div>
             </div>
           </div>
+          {(outboxQuery.data || []).length > 0 && (
+            <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1.5">
+              <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                Recent Outbox Domain Events
+              </div>
+              <div className="space-y-1 max-h-24 overflow-y-auto">
+                {outboxQuery.data.map((ob) => (
+                  <div key={ob.id} className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                    <span className="truncate text-[var(--text-secondary)]">
+                      {ob.event_type} · {ob.aggregate_id}
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold shrink-0 ${
+                        ob.status === 'PUBLISHED'
+                          ? 'bg-[var(--success-soft)] text-[var(--success)]'
+                          : ob.status === 'DEAD_LETTER'
+                          ? 'bg-[var(--danger-soft)] text-[var(--danger)]'
+                          : 'bg-[var(--warning-soft)] text-[var(--warning)]'
+                      }`}
+                    >
+                      {ob.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="rounded-2xl p-4 bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-3 shadow-sm">

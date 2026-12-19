@@ -8,7 +8,8 @@ import {
   TrendingUp,
   MapPin,
   Info,
-  Accessibility
+  Accessibility,
+  Sparkles
 } from 'lucide-react';
 
 export function formatINR(val) {
@@ -32,7 +33,7 @@ export default function SeatMapModal({ apiBase, eventId, selectedUser, onClose, 
     queryFn: async () => {
       const qs = selectedShowtimeId ? `?showtimeId=${encodeURIComponent(selectedShowtimeId)}` : '';
       const res = await fetch(`${apiBase}/api/events/${eventId}/seats${qs}`);
-      if (!res.ok) throw new Error('Failed to load seat map');
+      if (!res.ok) throw new Error('Unable to load seats right now');
       return res.json();
     },
     refetchInterval: 3500
@@ -57,7 +58,7 @@ export default function SeatMapModal({ apiBase, eventId, selectedUser, onClose, 
         })
       });
       const rData = await rRes.json();
-      if (!rRes.ok) throw new Error(rData.error || 'Could not lock seats');
+      if (!rRes.ok) throw new Error(rData.error || 'Those seats are no longer available');
 
       if (!autoPay) return { mode: 'hold', resData: rData };
 
@@ -71,14 +72,14 @@ export default function SeatMapModal({ apiBase, eventId, selectedUser, onClose, 
         })
       });
       const cData = await cRes.json();
-      if (!cRes.ok) throw new Error(cData.error || 'Payment failed');
+      if (!cRes.ok) throw new Error(cData.error || 'Could not complete checkout right now');
       return { mode: 'paid', orderData: cData };
     },
     onSuccess: (result, vars) => {
       if (result.mode === 'paid') {
-        showToast(`Pass issued! Seats ${vars.chosenLabels.join(', ')} confirmed (${result.orderData.orderId}).`, 'success');
+        showToast(`Pass confirmed! Seats ${vars.chosenLabels.join(', ')} are yours.`, 'success');
       } else {
-        showToast(`Held seats ${vars.chosenLabels.join(', ')} for 5 minutes!`, 'info');
+        showToast(`Reserved ${vars.chosenLabels.join(', ')} for 5 minutes—complete checkout in My Passes!`, 'info');
       }
       queryClient.invalidateQueries({ queryKey: ['seats', eventId] });
       onBooked('passes');
@@ -94,7 +95,15 @@ export default function SeatMapModal({ apiBase, eventId, selectedUser, onClose, 
   const event = data?.event;
   const showtimes = data?.showtimes || [];
   const tiers = data?.tiers?.length ? data.tiers : event?.tiers || [];
-  const seats = data?.seats || [];
+
+  const seats = useMemo(() => {
+    const raw = data?.seats || [];
+    const seen = new Map();
+    for (const s of raw) {
+      if (!seen.has(s.label)) seen.set(s.label, s);
+    }
+    return [...seen.values()];
+  }, [data?.seats]);
 
   const activeShowtime = showtimes.find((s) => s.id === activeShowtimeId) || showtimes[0];
 
@@ -125,17 +134,45 @@ export default function SeatMapModal({ apiBase, eventId, selectedUser, onClose, 
     }
     if (selectedTier && seat.ticketType !== selectedTier) {
       setSelectedIds([seat.id]);
-      showToast(`Switched selection to ${seat.ticketType} tier`, 'info');
+      showToast(`Switched selection to ${seat.ticketType} section`, 'info');
       return;
     }
     if (selectedIds.length >= 6) {
-      showToast('Maximum 6 seats per order', 'error');
+      showToast('You can select up to 6 seats per order', 'error');
       return;
     }
     setSelectedIds((prev) => [...prev, seat.id]);
   };
 
-  // Group seats by tier top-to-bottom (VIP -> GOLD -> GENERAL), with highest row letter at top and Row A nearest bottom stage.
+  const pickBestPair = () => {
+    const available = seats.filter((s) => s.status === 'AVAILABLE');
+    const byRow = new Map();
+    for (const s of available) {
+      const key = `${s.ticketType}_${s.rowLabel}`;
+      if (!byRow.has(key)) byRow.set(key, []);
+      byRow.get(key).push(s);
+    }
+    for (const onlyBest of [true, false]) {
+      for (const rowSeats of byRow.values()) {
+        const list = [...rowSeats].sort((a, b) => a.seatNumber - b.seatNumber);
+        for (let i = 0; i < list.length - 1; i++) {
+          const a = list[i];
+          const b = list[i + 1];
+          if (b.seatNumber === a.seatNumber + 1 && (!onlyBest || (a.isBestSeat && b.isBestSeat))) {
+            setSelectedIds([a.id, b.id]);
+            showToast(`Picked prime seats ${a.label}, ${b.label} (${a.ticketType})`, 'info');
+            return;
+          }
+        }
+      }
+    }
+    if (available.length > 0) {
+      setSelectedIds([available[0].id]);
+    } else {
+      showToast('No open seats remain for this showtime', 'error');
+    }
+  };
+
   const tiersOrder = ['VIP', 'GOLD', 'GENERAL'];
   const groupedSections = useMemo(() => {
     return tiersOrder
@@ -150,7 +187,6 @@ export default function SeatMapModal({ apiBase, eventId, selectedUser, onClose, 
             .filter((s) => s.rowLabel === rowLbl)
             .sort((a, b) => b.seatNumber - a.seatNumber);
 
-          // Split row into left wing, center block, and right wing aisles matching District layout.
           if (ordered.length >= 14) {
             return {
               rowLbl,
@@ -176,101 +212,133 @@ export default function SeatMapModal({ apiBase, eventId, selectedUser, onClose, 
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="seatmap-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-3xl max-h-[94vh] flex flex-col rounded-2xl overflow-hidden bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-subtle)] shadow-2xl"
+        className="w-full max-w-4xl max-h-[94vh] flex flex-col rounded-2xl overflow-hidden bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-subtle)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Top District Header */}
-        <div className="px-4 sm:px-6 pt-4 pb-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
+        {/* Top StageDrop Arena Header */}
+        <div className="px-3 sm:px-6 pt-3.5 pb-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 sm:gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={onClose}
               aria-label="Back to Events"
-              className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition shrink-0 cursor-pointer"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition shrink-0 cursor-pointer"
             >
-              <ArrowLeft size={19} />
+              <ArrowLeft size={18} />
             </button>
             <div className="min-w-0">
-              <h2 className="text-base sm:text-lg font-extrabold tracking-tight truncate">
+              <h2 id="seatmap-title" className="text-sm sm:text-lg font-extrabold tracking-tight truncate">
                 {event?.title || 'Loading Show...'}
               </h2>
-              <p className="text-xs text-[var(--text-secondary)] flex items-center gap-1.5 truncate">
+              <p className="text-[11px] sm:text-xs text-[var(--text-secondary)] flex items-center gap-1.5 truncate">
                 <MapPin size={12} className="shrink-0 text-[var(--accent-bright)]" />
-                {event ? `${event.venue}, ${event.city}` : 'Fetching venue'}
+                {event ? `${event.venue}, ${event.city}` : 'Fetching venue details'}
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="w-8 h-8 rounded-full flex items-center justify-center bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
-          >
-            <X size={15} />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={pickBestPair}
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--warning-soft)] text-[var(--warning)] border border-amber-500/35 hover:opacity-90 transition cursor-pointer"
+            >
+              <Sparkles size={13} /> Pick Best 2
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="w-8 h-8 rounded-full flex items-center justify-center bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <X size={15} />
+            </button>
+          </div>
         </div>
 
-        {/* Date + Interactive DB Showtime / Format Pills */}
-        {showtimes.length > 0 && (
-          <div className="px-4 sm:px-6 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 flex items-center gap-3 overflow-x-auto shrink-0">
-            {dateObj && (
-              <div className="pr-3 border-r border-[var(--border-subtle)] shrink-0 text-left">
-                <div className="text-[11px] font-semibold text-[var(--text-muted)] uppercase">
-                  {dateObj.toLocaleDateString('en-IN', { weekday: 'short' })}
+        {/* Wrapping Showtime Pills + Tier Strip (zero horizontal overflow on 390px mobile) */}
+        <div className="px-3 sm:px-6 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+          {showtimes.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              {dateObj && (
+                <div className="pr-2.5 border-r border-[var(--border-subtle)] shrink-0 text-left">
+                  <div className="text-[10px] font-bold text-[var(--text-muted)] uppercase">
+                    {dateObj.toLocaleDateString('en-IN', { weekday: 'short' })}
+                  </div>
+                  <div className="text-xs sm:text-sm font-extrabold whitespace-nowrap">
+                    {dateObj.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}
+                  </div>
                 </div>
-                <div className="text-xs sm:text-sm font-extrabold whitespace-nowrap">
-                  {dateObj.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}
-                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                {showtimes.map((st) => {
+                  const isActive = st.id === activeShowtimeId;
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => handleSelectShowtime(st.id)}
+                      className={`px-2.5 sm:px-3.5 py-1.5 rounded-xl border text-center transition shrink-0 cursor-pointer ${
+                        isActive
+                          ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--text-primary)] shadow-sm'
+                          : 'bg-[var(--bg-surface)]/70 border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+                      }`}
+                    >
+                      <div className="text-[11px] sm:text-xs font-extrabold leading-tight whitespace-nowrap">
+                        {st.slotLabel}
+                      </div>
+                      <div className="text-[9px] font-bold tracking-wider text-[var(--text-muted)] uppercase mt-0.5">
+                        {st.formatLabel}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
-            )}
-
-            <div className="flex items-center gap-2.5">
-              {showtimes.map((st) => {
-                const isActive = st.id === activeShowtimeId;
-                return (
-                  <button
-                    key={st.id}
-                    type="button"
-                    onClick={() => handleSelectShowtime(st.id)}
-                    className={`px-4 py-2 rounded-xl border text-center transition shrink-0 cursor-pointer ${
-                      isActive
-                        ? 'bg-[var(--bg-surface)] border-[var(--text-primary)] text-[var(--text-primary)] shadow-sm'
-                        : 'bg-[var(--bg-surface)]/50 border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
-                    }`}
-                  >
-                    <div className="text-xs sm:text-sm font-extrabold leading-tight whitespace-nowrap">
-                      {st.slotLabel}
-                    </div>
-                    <div className="text-[10px] font-bold tracking-wider text-[var(--text-muted)] uppercase mt-0.5">
-                      {st.formatLabel}
-                    </div>
-                  </button>
-                );
-              })}
             </div>
-          </div>
-        )}
+          ) : (
+            <div className="text-xs font-semibold text-[var(--text-secondary)]">Standard Arena Admission</div>
+          )}
 
-        {/* Scrollable District Seat Grid + Bottom Curved Stage */}
-        <div className="flex-1 overflow-y-auto overflow-x-auto px-3 sm:px-6 py-4 space-y-5">
+          {/* Compact Tier Badges */}
+          <div className="hidden sm:flex items-center gap-1.5 flex-wrap">
+            {tiers.map((t) => (
+              <span
+                key={t.ticket_type}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
+                  selectedTier === t.ticket_type
+                    ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent-bright)]'
+                    : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                }`}
+              >
+                {t.ticket_type} · {formatINR(t.price)}
+              </span>
+            ))}
+          </div>
+        </div>
+
+        {/* Seat Grid (fits 390px mobile cleanly with zero horizontal overflow) */}
+        <div className="flex-1 overflow-y-auto overflow-x-hidden px-2.5 sm:px-6 py-4 space-y-5">
           {seatsQuery.isPending || !data ? (
-            <div className="py-20 text-center text-sm text-[var(--text-muted)]">
-              Loading live arena layout...
+            <div className="py-16 text-center text-sm text-[var(--text-muted)]">
+              Loading seat map...
             </div>
           ) : (
             <>
-              <div className="min-w-[540px] space-y-5">
+              <div className="w-full flex flex-col items-center space-y-4 sm:space-y-5">
                 {groupedSections.map(({ tierName, tierObj, rows }) => (
-                  <div key={tierName} className="space-y-2.5">
+                  <div key={tierName} className="w-full space-y-2">
                     {/* Centered Tier Price Header */}
-                    <div className="flex items-center justify-center gap-3">
-                      <span className="h-px flex-1 max-w-[120px] bg-[var(--border-subtle)]" />
-                      <div className="inline-flex items-center gap-2 text-xs font-extrabold tracking-wide text-[var(--text-secondary)]">
+                    <div className="flex items-center justify-center gap-2 sm:gap-3">
+                      <span className="h-px flex-1 max-w-[90px] sm:max-w-[140px] bg-[var(--border-subtle)]" />
+                      <div className="inline-flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-extrabold tracking-wide text-[var(--text-secondary)]">
                         <span>
                           {tierName}: {formatINR(tierObj.price)}
                         </span>
@@ -283,35 +351,35 @@ export default function SeatMapModal({ apiBase, eventId, selectedUser, onClose, 
                           ({tierObj.remaining_capacity} left)
                         </span>
                       </div>
-                      <span className="h-px flex-1 max-w-[120px] bg-[var(--border-subtle)]" />
+                      <span className="h-px flex-1 max-w-[90px] sm:max-w-[140px] bg-[var(--border-subtle)]" />
                     </div>
 
                     {/* Rows */}
-                    <div className="space-y-1.5">
+                    <div className="space-y-1 sm:space-y-1.5 flex flex-col items-center">
                       {rows.map(({ rowLbl, blocks }) => (
-                        <div key={rowLbl} className="flex items-center gap-2">
-                          <span className="w-5 text-[11px] font-bold font-mono text-[var(--text-muted)] sticky left-0 bg-[var(--bg-surface)] py-1 z-10 shrink-0">
+                        <div key={rowLbl} className="flex items-center justify-center gap-1.5 sm:gap-3">
+                          <span className="w-3.5 sm:w-5 text-right text-[10px] sm:text-[11px] font-bold font-mono text-[var(--text-muted)] shrink-0">
                             {rowLbl}
                           </span>
-                          <div className="flex-1 flex items-center justify-center gap-4 sm:gap-6">
+                          <div className="flex items-center gap-1.5 sm:gap-4">
                             {blocks.map((block, bIdx) => (
-                              <div key={bIdx} className="flex items-center gap-1 sm:gap-1.5">
+                              <div key={bIdx} className="flex items-center gap-0.5 sm:gap-1">
                                 {block.map((seat) => {
                                   const isSel = selectedIds.includes(seat.id);
                                   const isOccupied = seat.status !== 'AVAILABLE';
                                   const isBest = seat.isBestSeat && !isOccupied;
 
                                   let seatCls =
-                                    'border-[var(--border-strong)] bg-transparent text-[var(--text-primary)] hover:border-violet-400 hover:bg-violet-500/10 cursor-pointer';
+                                    'border-[var(--border-strong)] bg-transparent text-[var(--text-primary)] hover:border-rose-400 hover:bg-rose-500/10 cursor-pointer';
                                   if (isOccupied) {
                                     seatCls =
-                                      'border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 text-[var(--text-muted)] opacity-55 cursor-not-allowed';
+                                      'border-[var(--border-subtle)] bg-[var(--bg-elevated)]/65 text-[var(--text-muted)] opacity-55 cursor-not-allowed';
                                   } else if (isSel) {
                                     seatCls =
-                                      'border-violet-400 bg-violet-600 text-white shadow-[0_0_14px_rgba(124,58,237,0.6)] scale-105 cursor-pointer';
+                                      'border-rose-300 bg-rose-500 text-white font-extrabold shadow-[0_0_12px_rgba(244,63,94,0.45)] scale-105 cursor-pointer';
                                   } else if (isBest) {
                                     seatCls =
-                                      'border-sky-400/80 bg-sky-500/10 text-[var(--text-primary)] shadow-[inset_0_0_10px_rgba(56,189,248,0.45)] hover:border-sky-300 cursor-pointer';
+                                      'border-amber-400/80 bg-amber-500/10 text-[var(--text-primary)] shadow-[inset_0_0_9px_rgba(245,158,11,0.38)] hover:border-amber-300 cursor-pointer';
                                   }
 
                                   return (
@@ -320,13 +388,13 @@ export default function SeatMapModal({ apiBase, eventId, selectedUser, onClose, 
                                       type="button"
                                       disabled={isOccupied}
                                       onClick={() => toggleSeat(seat)}
-                                      title={`${seat.label} (${seat.ticketType}) · ${seat.status}${seat.isBestSeat ? ' · Best View' : ''} · ${formatINR(seat.price)}`}
-                                      className={`w-7 h-7 sm:w-[30px] sm:h-[30px] rounded-[7px] border text-[10px] font-semibold flex items-center justify-center transition ${seatCls}`}
+                                      title={`${seat.label} (${seat.ticketType}) · ${seat.status}${seat.isBestSeat ? ' · Prime View' : ''} · ${formatINR(seat.price)}`}
+                                      className={`w-[19px] h-[19px] sm:w-[29px] sm:h-[29px] rounded-[5px] sm:rounded-[7px] border text-[9px] sm:text-[10px] font-semibold flex items-center justify-center transition ${seatCls}`}
                                     >
                                       {isOccupied ? (
-                                        <X size={11} strokeWidth={2.5} />
+                                        <X size={10} strokeWidth={2.5} />
                                       ) : seat.seatKind === 'ACCESSIBLE' ? (
-                                        <Accessibility size={13} />
+                                        <Accessibility size={11} />
                                       ) : (
                                         seat.seatNumber
                                       )}
@@ -342,61 +410,69 @@ export default function SeatMapModal({ apiBase, eventId, selectedUser, onClose, 
                   </div>
                 ))}
 
-                {/* 3D Perspective Curved Stage / Screen at Bottom */}
-                <div className="pt-4 pb-1 flex flex-col items-center gap-2">
+                {/* Original Coral-Crimson → Sunset → Amber 3D Perspective Stage */}
+                <div className="pt-3 pb-1 flex flex-col items-center gap-2 w-full">
                   <svg
                     viewBox="0 0 420 42"
-                    className="w-full max-w-md h-8 drop-shadow-[0_-4px_14px_rgba(124,58,237,0.4)]"
+                    className="w-full max-w-[300px] sm:max-w-md h-7 sm:h-8 drop-shadow-[0_-4px_14px_rgba(244,63,94,0.35)]"
                     aria-hidden="true"
                   >
                     <defs>
-                      <linearGradient id="stageArc" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#6d28d9" stopOpacity="0.85" />
-                        <stop offset="100%" stopColor="#31105f" stopOpacity="0.95" />
+                      <linearGradient id="stageArcCoral" x1="0" y1="0" x2="1" y2="0">
+                        <stop offset="0%" stopColor="#f43f5e" stopOpacity="0.9" />
+                        <stop offset="50%" stopColor="#f97316" stopOpacity="0.92" />
+                        <stop offset="100%" stopColor="#f59e0b" stopOpacity="0.9" />
                       </linearGradient>
                     </defs>
                     <path
                       d="M 28 8 Q 210 22 392 8 L 408 32 Q 210 42 12 32 Z"
-                      fill="url(#stageArc)"
-                      stroke="#8b5cf6"
-                      strokeOpacity="0.65"
+                      fill="url(#stageArcCoral)"
+                      stroke="#fb7185"
+                      strokeOpacity="0.7"
                       strokeWidth="1.2"
                     />
                   </svg>
-                  <span className="text-[11px] font-extrabold tracking-[0.24em] text-violet-400 uppercase">
+                  <span className="text-[10px] sm:text-[11px] font-extrabold tracking-[0.22em] text-[var(--warning)] uppercase">
                     STAGE THIS WAY
                   </span>
                 </div>
               </div>
 
-              {/* 4-Item District Legend */}
-              <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-center flex-wrap gap-5 sm:gap-7 text-xs font-medium text-[var(--text-secondary)]">
-                <span className="inline-flex items-center gap-2" title="Center viewing seats with optimal stage & audio alignment">
-                  <span className="w-5 h-5 rounded-[6px] border border-sky-400/80 bg-sky-500/10 shadow-[inset_0_0_8px_rgba(56,189,248,0.45)]" />
-                  Best Seats
-                  <Info size={13} className="text-[var(--text-muted)]" />
+              {/* 4-Item Coral-Amber Legend + Mobile Quick Pick */}
+              <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-center flex-wrap gap-3.5 sm:gap-7 text-[11px] sm:text-xs font-medium text-[var(--text-secondary)]">
+                <span className="inline-flex items-center gap-1.5 sm:gap-2" title="Center viewing seats with optimal stage sightlines">
+                  <span className="w-4 h-4 sm:w-5 sm:h-5 rounded-[5px] sm:rounded-[6px] border border-amber-400/80 bg-amber-500/10 shadow-[inset_0_0_8px_rgba(245,158,11,0.38)]" />
+                  Prime View
+                  <Info size={12} className="text-[var(--text-muted)]" />
                 </span>
-                <span className="inline-flex items-center gap-2">
-                  <span className="w-5 h-5 rounded-[6px] border border-[var(--border-strong)] bg-transparent" />
+                <span className="inline-flex items-center gap-1.5 sm:gap-2">
+                  <span className="w-4 h-4 sm:w-5 sm:h-5 rounded-[5px] sm:rounded-[6px] border border-[var(--border-strong)] bg-transparent" />
                   Available
                 </span>
-                <span className="inline-flex items-center gap-2">
-                  <span className="w-5 h-5 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 flex items-center justify-center text-[var(--text-muted)]">
+                <span className="inline-flex items-center gap-1.5 sm:gap-2">
+                  <span className="w-4 h-4 sm:w-5 sm:h-5 rounded-[5px] sm:rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/65 flex items-center justify-center text-[var(--text-muted)]">
                     <X size={10} />
                   </span>
                   Occupied
                 </span>
-                <span className="inline-flex items-center gap-2">
-                  <span className="w-5 h-5 rounded-[6px] border border-violet-400 bg-violet-600 shadow-[0_0_10px_rgba(124,58,237,0.5)]" />
+                <span className="inline-flex items-center gap-1.5 sm:gap-2">
+                  <span className="w-4 h-4 sm:w-5 sm:h-5 rounded-[5px] sm:rounded-[6px] border border-rose-300 bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.45)]" />
                   Selected
                 </span>
+                <button
+                  type="button"
+                  onClick={pickBestPair}
+                  className="sm:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[var(--warning-soft)] text-[var(--warning)] border border-amber-500/35 cursor-pointer"
+                >
+                  <Sparkles size={12} /> Pick Best 2
+                </button>
               </div>
             </>
           )}
         </div>
 
         {/* Sticky Checkout Summary Bar */}
-        <div className="px-4 sm:px-6 py-3.5 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)]/90 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="px-3 sm:px-6 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)]/90 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
           {selectedSeats.length > 0 ? (
             <>
               <div className="space-y-0.5">
@@ -413,14 +489,14 @@ export default function SeatMapModal({ apiBase, eventId, selectedUser, onClose, 
                     </span>
                   )}
                 </div>
-                <div className="text-xs text-[var(--text-secondary)]">
+                <div className="text-[11px] sm:text-xs text-[var(--text-secondary)]">
                   Base {formatINR(baseUnitPrice)}
-                  {surgePerSeat > 0 ? ` + Surge ${formatINR(surgePerSeat)}` : ''} × {selectedSeats.length} ={' '}
+                  {surgePerSeat > 0 ? ` + Demand ${formatINR(surgePerSeat)}` : ''} × {selectedSeats.length} ={' '}
                   <strong className="text-sm text-[var(--text-primary)]">{formatINR(totalCost)}</strong>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
                 <button
                   type="button"
                   disabled={bookMutation.isPending}
@@ -432,7 +508,7 @@ export default function SeatMapModal({ apiBase, eventId, selectedUser, onClose, 
                       activeTier: selectedTier
                     })
                   }
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] transition cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] transition cursor-pointer disabled:opacity-50"
                 >
                   <Zap size={14} className="text-[var(--warning)]" /> Hold 5m
                 </button>
@@ -447,15 +523,15 @@ export default function SeatMapModal({ apiBase, eventId, selectedUser, onClose, 
                       activeTier: selectedTier
                     })
                   }
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold bg-gradient-to-r from-violet-600 to-indigo-600 text-white hover:opacity-95 transition cursor-pointer disabled:opacity-50 shadow-lg shadow-violet-600/25"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-gradient-to-r from-rose-500 to-orange-500 text-white hover:opacity-95 transition cursor-pointer disabled:opacity-50 shadow-lg shadow-rose-500/25"
                 >
-                  <CreditCard size={14} /> {bookMutation.isPending ? 'Locking...' : `Pay & Go (${formatINR(totalCost)})`}
+                  <CreditCard size={14} /> {bookMutation.isPending ? 'Confirming...' : `Pay & Go (${formatINR(totalCost)})`}
                 </button>
               </div>
             </>
           ) : (
             <div className="w-full text-center text-xs text-[var(--text-muted)]">
-              Tap up to 6 available seats to lock them at live pricing and check out.
+              Tap up to 6 open seats or click <b>Pick Best 2</b> to reserve your spots.
             </div>
           )}
         </div>
