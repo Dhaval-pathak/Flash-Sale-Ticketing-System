@@ -6,9 +6,9 @@ import {
   SlidersHorizontal,
   Sun,
   Moon,
-  Monitor,
-  User
+  Monitor
 } from 'lucide-react';
+import CustomSelect from './CustomSelect';
 
 export default function Navbar({
   activeTab,
@@ -124,21 +124,19 @@ export default function Navbar({
             })}
           </div>
 
-          <div className="relative flex items-center">
-            <User size={14} className="absolute left-2.5 text-[var(--accent-bright)] pointer-events-none" />
-            <select
-              aria-label="Switch Active User"
-              value={selectedUser}
-              onChange={(e) => onSelectUser(e.target.value)}
-              className="pl-8 pr-3 py-1.5 rounded-xl text-xs font-semibold bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)] focus:border-[var(--accent)] outline-none cursor-pointer"
-            >
-              {users.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name}
-                </option>
-              ))}
-            </select>
-          </div>
+          <CustomSelect
+            ariaLabel="Switch Active User"
+            value={selectedUser}
+            onChange={onSelectUser}
+            align="right"
+            compact
+            options={users.map((u) => ({
+              value: u.id,
+              label: u.name,
+              subtitle: u.email,
+              badge: (u.name || 'U').trim().charAt(0).toUpperCase()
+            }))}
+          />
         </div>
       </div>
     </header>

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Flame, Square, Trash2, Clock, RefreshCw, TrendingUp } from 'lucide-react';
 import { formatINR } from './SeatMapModal';
+import CustomSelect from './CustomSelect';
 
 export default function AdminView({ apiBase, catalog, onRefresh, showToast }) {
   const queryClient = useQueryClient();
@@ -186,44 +187,44 @@ export default function AdminView({ apiBase, catalog, onRefresh, showToast }) {
 
           <div>
             <label className="block text-[11px] text-[var(--text-muted)] mb-1">Goroutine Concurrency</label>
-            <select
+            <CustomSelect
+              ariaLabel="Goroutine Concurrency"
               value={concurrency}
-              onChange={(e) => setConcurrency(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl text-xs bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)] outline-none cursor-pointer"
-            >
-              <option value={50}>50 goroutines</option>
-              <option value={100}>100 goroutines</option>
-              <option value={200}>200 goroutines</option>
-              <option value={400}>400 goroutines</option>
-            </select>
+              onChange={(val) => setConcurrency(Number(val))}
+              fullWidth
+              options={[
+                { value: 50, label: '50 goroutines' },
+                { value: 100, label: '100 goroutines' },
+                { value: 150, label: '150 goroutines' },
+                { value: 200, label: '200 goroutines' },
+                { value: 400, label: '400 goroutines' }
+              ]}
+            />
           </div>
 
           <div>
             <label className="block text-[11px] text-[var(--text-muted)] mb-1">Target Event</label>
-            <select
+            <CustomSelect
+              ariaLabel="Target Event"
               value={targetEventId}
-              onChange={(e) => setTargetEventId(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl text-xs bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)] outline-none cursor-pointer"
-            >
-              {catalog.map((ev) => (
-                <option key={ev.eventId} value={ev.eventId}>{ev.title}</option>
-              ))}
-            </select>
+              onChange={setTargetEventId}
+              fullWidth
+              options={catalog.map((ev) => ({ value: ev.eventId, label: ev.title, subtitle: ev.city }))}
+            />
           </div>
 
           <div>
             <label className="block text-[11px] text-[var(--text-muted)] mb-1">Target Tier</label>
-            <select
+            <CustomSelect
+              ariaLabel="Target Tier"
               value={targetTier}
-              onChange={(e) => setTargetTier(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl text-xs bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)] outline-none cursor-pointer"
-            >
-              {targetTiers.map((t) => (
-                <option key={t.ticket_type} value={t.ticket_type}>
-                  {t.ticket_type} ({t.remaining_capacity}/{t.total_capacity} left)
-                </option>
-              ))}
-            </select>
+              onChange={setTargetTier}
+              fullWidth
+              options={targetTiers.map((t) => ({
+                value: t.ticket_type,
+                label: `${t.ticket_type} (${t.remaining_capacity}/${t.total_capacity} left)`
+              }))}
+            />
           </div>
         </div>
 
@@ -290,25 +291,24 @@ export default function AdminView({ apiBase, catalog, onRefresh, showToast }) {
           <h3 className="text-sm font-extrabold flex items-center gap-1.5">
             <TrendingUp size={16} className="text-[var(--accent-bright)]" /> Dynamic Surge Pricing Rules
           </h3>
-          <div className="grid grid-cols-2 gap-2.5">
-            <select
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <CustomSelect
+              ariaLabel="Pricing Event"
               value={priceEventId}
-              onChange={(e) => setPriceEventId(e.target.value)}
-              className="px-3 py-2 rounded-xl text-xs bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)] outline-none"
-            >
-              {catalog.map((ev) => (
-                <option key={ev.eventId} value={ev.eventId}>{ev.title}</option>
-              ))}
-            </select>
-            <select
+              onChange={setPriceEventId}
+              fullWidth
+              options={catalog.map((ev) => ({ value: ev.eventId, label: ev.title }))}
+            />
+            <CustomSelect
+              ariaLabel="Pricing Tier"
               value={priceTier}
-              onChange={(e) => setPriceTier(e.target.value)}
-              className="px-3 py-2 rounded-xl text-xs bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)] outline-none"
-            >
-              {priceTiers.map((t) => (
-                <option key={t.ticket_type} value={t.ticket_type}>{t.ticket_type} (Now {formatINR(t.price)})</option>
-              ))}
-            </select>
+              onChange={setPriceTier}
+              fullWidth
+              options={priceTiers.map((t) => ({
+                value: t.ticket_type,
+                label: `${t.ticket_type} (Now ${formatINR(t.price)})`
+              }))}
+            />
           </div>
           <div className="grid grid-cols-2 gap-2.5">
             <div>
