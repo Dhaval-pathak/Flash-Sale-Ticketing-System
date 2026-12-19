@@ -5,7 +5,7 @@
 :root,
 [data-theme='dark'] {
   --bg-page: #090b10;
-  --bg-nav: rgba(13, 16, 24, 0.85);
+  --bg-nav: rgba(13, 16, 24, 0.88);
   --bg-surface: #121621;
   --bg-elevated: #1a2030;
   --bg-hover: #22293d;
@@ -14,22 +14,22 @@
   --text-primary: #f8fafc;
   --text-secondary: #94a3b8;
   --text-muted: #64748b;
-  --accent: #7c3aed;
-  --accent-bright: #a78bfa;
-  --accent-soft: rgba(124, 58, 237, 0.16);
-  --success: #10b981;
-  --success-soft: rgba(16, 185, 129, 0.14);
+  --accent: #f43f5e;
+  --accent-bright: #fb7185;
+  --accent-soft: rgba(244, 63, 94, 0.16);
+  --success: #38bdf8;
+  --success-soft: rgba(56, 189, 248, 0.14);
   --warning: #f59e0b;
   --warning-soft: rgba(245, 158, 11, 0.15);
-  --danger: #f43f5e;
-  --danger-soft: rgba(244, 63, 94, 0.15);
+  --danger: #ef4444;
+  --danger-soft: rgba(239, 68, 68, 0.15);
   --info: #38bdf8;
   --info-soft: rgba(56, 189, 248, 0.15);
   --shadow-card: 0 12px 32px rgba(0, 0, 0, 0.35);
 }
 
 [data-theme='light'] {
-  --bg-page: #f6f7fb;
+  --bg-page: #f8f9fc;
   --bg-nav: rgba(255, 255, 255, 0.9);
   --bg-surface: #ffffff;
   --bg-elevated: #f1f5f9;
@@ -39,15 +39,15 @@
   --text-primary: #0f172a;
   --text-secondary: #475569;
   --text-muted: #64748b;
-  --accent: #6d28d9;
-  --accent-bright: #5b21b6;
-  --accent-soft: rgba(109, 40, 217, 0.1);
-  --success: #059669;
-  --success-soft: rgba(5, 150, 105, 0.12);
+  --accent: #e11d48;
+  --accent-bright: #be123c;
+  --accent-soft: rgba(225, 29, 72, 0.1);
+  --success: #0284c7;
+  --success-soft: rgba(2, 132, 199, 0.12);
   --warning: #d97706;
   --warning-soft: rgba(217, 119, 6, 0.12);
-  --danger: #e11d48;
-  --danger-soft: rgba(225, 29, 72, 0.11);
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.11);
   --info: #0284c7;
   --info-soft: rgba(2, 132, 199, 0.11);
   --shadow-card: 0 8px 24px rgba(15, 23, 42, 0.06);
@@ -85,4 +85,12 @@
 }
 .ticket-perforated::after {
   right: -10px;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }

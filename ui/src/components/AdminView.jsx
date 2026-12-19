@@ -244,7 +244,7 @@ export default function AdminView({ apiBase, catalog, onRefresh, showToast }) {
             <button
               onClick={() => startBurstMutation.mutate()}
               disabled={startBurstMutation.isPending}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-gradient-to-r from-violet-600 to-indigo-600 text-white hover:opacity-95 disabled:opacity-45 transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-gradient-to-r from-rose-500 to-orange-500 text-white hover:opacity-95 disabled:opacity-45 transition cursor-pointer"
             >
               <Flame size={14} /> Run Burst ({Number(totalCalls).toLocaleString('en-IN')} calls)
             </button>
@@ -264,7 +264,7 @@ export default function AdminView({ apiBase, catalog, onRefresh, showToast }) {
             <div className="h-2 rounded-full bg-[var(--bg-page)] overflow-hidden">
               <div
                 style={{ width: `${pct}%` }}
-                className="h-full bg-gradient-to-r from-violet-600 to-emerald-500 transition-all duration-200"
+                className="h-full bg-gradient-to-r from-rose-500 to-amber-500 transition-all duration-200"
               />
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center pt-1">
@@ -337,7 +337,7 @@ export default function AdminView({ apiBase, catalog, onRefresh, showToast }) {
           <button
             type="submit"
             disabled={pricingMutation.isPending}
-            className="w-full py-2.5 rounded-xl text-xs font-semibold bg-gradient-to-r from-violet-600 to-indigo-600 text-white hover:opacity-95 disabled:opacity-45 transition cursor-pointer"
+            className="w-full py-2.5 rounded-xl text-xs font-semibold bg-gradient-to-r from-rose-500 to-orange-500 text-white hover:opacity-95 disabled:opacity-45 transition cursor-pointer"
           >
             Save Pricing Rule
           </button>

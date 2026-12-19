@@ -36,7 +36,7 @@ export default function Navbar({
 
   return (
     <header className="sticky top-0 z-40 border-b border-[var(--border-subtle)] bg-[var(--bg-nav)] backdrop-blur-md">
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div className="max-w-5xl mx-auto px-3 sm:px-6 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
         {/* Brand Logo */}
         <button
           type="button"
@@ -53,8 +53,8 @@ export default function Navbar({
           >
             <defs>
               <linearGradient id="sdGrad" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stopColor="#7c3aed" />
-                <stop offset="100%" stopColor="#ec4899" />
+                <stop offset="0%" stopColor="#f43f5e" />
+                <stop offset="100%" stopColor="#f97316" />
               </linearGradient>
             </defs>
             <rect width="36" height="36" rx="10" fill="url(#sdGrad)" />
@@ -71,16 +71,16 @@ export default function Navbar({
             <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] font-medium">
               <span
                 className={`w-1.5 h-1.5 rounded-full ${
-                  apiOnline ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'
+                  apiOnline ? 'bg-sky-400 animate-pulse' : 'bg-rose-500'
                 }`}
               />
-              {apiOnline ? 'Live Engine' : 'Maintenance'}
+              {apiOnline ? 'Tickets Live' : 'Be Right Back'}
             </div>
           </div>
         </button>
 
         {/* Navigation Links */}
-        <nav className="flex items-center gap-1.5 flex-wrap">
+        <nav className="order-3 sm:order-2 w-full sm:w-auto flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -88,9 +88,9 @@ export default function Navbar({
               <button
                 key={item.id}
                 onClick={() => setActiveTab(item.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold border transition shrink-0 cursor-pointer ${
                   active
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent-bright)] border-violet-500/35'
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-bright)] border-rose-500/35'
                     : 'bg-transparent text-[var(--text-secondary)] border-transparent hover:bg-[var(--bg-elevated)]'
                 }`}
               >
@@ -102,7 +102,7 @@ export default function Navbar({
         </nav>
 
         {/* Right Controls: Theme Toggle + Top-Right User Switcher Dropdown */}
-        <div className="flex items-center gap-2.5">
+        <div className="order-2 sm:order-3 flex items-center gap-2">
           <div className="flex items-center gap-0.5 p-1 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
             {themeOptions.map((opt) => {
               const Icon = opt.icon;
