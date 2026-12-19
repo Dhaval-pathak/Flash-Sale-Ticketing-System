@@ -4,6 +4,7 @@
 
 :root,
 [data-theme='dark'] {
+  color-scheme: dark;
   --bg-page: #090b10;
   --bg-nav: rgba(13, 16, 24, 0.88);
   --bg-surface: #121621;
@@ -29,6 +30,7 @@
 }
 
 [data-theme='light'] {
+  color-scheme: light;
   --bg-page: #f8f9fc;
   --bg-nav: rgba(255, 255, 255, 0.9);
   --bg-surface: #ffffff;

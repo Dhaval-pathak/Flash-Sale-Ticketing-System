@@ -21,6 +21,7 @@ import Navbar from './components/Navbar';
 import SeatMapModal, { formatINR } from './components/SeatMapModal';
 import TelemetryView from './components/TelemetryView';
 import AdminView from './components/AdminView';
+import CustomSelect from './components/CustomSelect';
 
 const API_BASE = 'http://localhost:3000';
 
@@ -310,29 +311,31 @@ export default function App() {
                         />
                       </div>
 
-                      <select
-                        aria-label="Filter by City"
-                        value={cityFilter}
-                        onChange={(e) => setCityFilter(e.target.value)}
-                        className="flex-1 sm:flex-none px-3 py-2 rounded-xl text-xs font-semibold bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)] focus:border-[var(--accent)] outline-none cursor-pointer"
-                      >
-                        {cities.map((c) => (
-                          <option key={c} value={c}>{c}</option>
-                        ))}
-                      </select>
+                      <div className="flex-1 sm:flex-none">
+                        <CustomSelect
+                          ariaLabel="Filter by City"
+                          value={cityFilter}
+                          onChange={setCityFilter}
+                          icon={MapPin}
+                          fullWidth
+                          options={cities.map((c) => ({ value: c, label: c }))}
+                        />
+                      </div>
 
-                      <div className="relative flex-1 sm:flex-none flex items-center">
-                        <ArrowUpDown size={13} className="absolute left-2.5 text-[var(--text-muted)] pointer-events-none" />
-                        <select
-                          aria-label="Sort Events"
+                      <div className="flex-1 sm:flex-none">
+                        <CustomSelect
+                          ariaLabel="Sort Events"
                           value={sortBy}
-                          onChange={(e) => setSortBy(e.target.value)}
-                          className="w-full sm:w-auto pl-7 pr-3 py-2 rounded-xl text-xs font-semibold bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)] focus:border-[var(--accent)] outline-none cursor-pointer"
-                        >
-                          <option value="soonest">Soonest</option>
-                          <option value="price_asc">Lowest Price</option>
-                          <option value="filling">Filling Fast</option>
-                        </select>
+                          onChange={setSortBy}
+                          icon={ArrowUpDown}
+                          align="right"
+                          fullWidth
+                          options={[
+                            { value: 'soonest', label: 'Soonest' },
+                            { value: 'price_asc', label: 'Lowest Price' },
+                            { value: 'filling', label: 'Filling Fast' }
+                          ]}
+                        />
                       </div>
                     </div>
                   </div>
