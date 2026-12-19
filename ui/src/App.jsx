@@ -374,8 +374,6 @@ export default function App() {
                       {filteredEvents.map((ev) => {
                         const maxSurge = Math.max(...ev.tiers.map((t) => t.surge_pct || 0), 0);
                         const soldOut = ev.totalRemaining <= 0;
-                        const pctLeft = ev.totalCapacity > 0 ? Math.max(0, Math.min(100, Math.round((ev.totalRemaining / ev.totalCapacity) * 100))) : 0;
-                        const barCls = pctLeft <= 20 ? 'bg-rose-500' : pctLeft <= 50 ? 'bg-amber-500' : 'bg-sky-500';
                         return (
                           <article
                             key={ev.eventId}
@@ -428,10 +426,6 @@ export default function App() {
                                   <MapPin size={13} className="text-[var(--accent-bright)] shrink-0" />
                                   <span className="truncate">{ev.venue} · {ev.city}</span>
                                 </div>
-                              </div>
-
-                              <div className="h-1 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
-                                <div style={{ width: `${pctLeft}%` }} className={`h-full transition-all ${barCls}`} />
                               </div>
 
                               <div className="mt-auto pt-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
